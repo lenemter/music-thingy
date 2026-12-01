@@ -101,7 +101,7 @@ def range_stream_response(
     range_header = request.headers.get("range")
 
     if not range_header:
-        def iter_full() -> Generator[bytes, None, None]:
+        def iter_full() -> Generator[bytes]:
             with open(path, "rb") as f:
                 while chunk := f.read(64 * 1024):
                     yield chunk
@@ -139,7 +139,7 @@ def range_stream_response(
 
     content_length = end - start + 1
 
-    def iter_range() -> Generator[bytes, None, None]:
+    def iter_range() -> Generator[bytes]:
         with open(path, "rb") as f:
             f.seek(start)
             remaining = content_length
