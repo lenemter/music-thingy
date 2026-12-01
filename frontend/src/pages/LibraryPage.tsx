@@ -83,7 +83,7 @@ function LibraryPage(props: LibraryPageProps) {
                         className="playlist-hide-toggle"
                         title={playlist.hidden ? "Показать плейлист" : "Скрыть плейлист"}
                         aria-label={playlist.hidden ? "Показать плейлист «" + playlist.name + "»" : "Скрыть плейлист «" + playlist.name + "»"}
-                        onClick={() => setPlaylistHidden(playlist.id, !playlist.hidden)}
+                        onClick={() => setPlaylistHidden(playlist.service, playlist.serviceId, !playlist.hidden).catch(() => undefined)}
                     >
                         {playlist.hidden ? <EyeIcon size={16}/> : <EyeOffIcon size={16}/>}
                     </button>

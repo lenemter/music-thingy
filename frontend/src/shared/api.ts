@@ -314,6 +314,14 @@ export async function fetchServicePlaylist(service: string, serviceId: string): 
     return requestJson(`/api/music/playlists/${service}/${encodeURIComponent(serviceId)}`);
 }
 
+export async function hideServicePlaylist(service: string, serviceId: string): Promise<void> {
+    await requestJson(`/api/music/playlists/${service}/${encodeURIComponent(serviceId)}/hide`, { method: "POST" });
+}
+
+export async function unhideServicePlaylist(service: string, serviceId: string): Promise<void> {
+    await requestJson(`/api/music/playlists/${service}/${encodeURIComponent(serviceId)}/hide`, { method: "DELETE" });
+}
+
 export async function fetchFavorites(): Promise<MyFavoritesResponse> {
     return requestJson("/api/music/me/favorites?limit=100");
 }

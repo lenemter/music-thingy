@@ -42,3 +42,19 @@ class UserPlaylistTrack(SQLModel, table=True):
         default_factory=lambda: datetime.now(UTC),
         sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False),
     )
+
+
+class HiddenServicePlaylist(SQLModel, table=True):
+    __tablename__ = "hidden_service_playlists"
+    __table_args__ = (
+        UniqueConstraint("user_id", "service", "service_id", name="uq_hidden_service_playlist"),
+    )
+
+    id: int | None = Field(default=None, primary_key=True, index=True)
+    user_id: int = Field(foreign_key="users.id", index=True, nullable=False)
+    service: str = Field(max_length=50, index=True, nullable=False)
+    service_id: str = Field(max_length=255, index=True, nullable=False)
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(UTC),
+        sa_column=Column(DateTime(timezone=True), server_default=func.now(), nullable=False),
+    )
