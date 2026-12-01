@@ -562,3 +562,60 @@ def test_like_track_service_sync(client: TestClient):
         assert mock_sync.call_args[1]["liked"] is False
 
 
+def test_me_playlists_and_favorites_parallel_with_timeout_and_errors(client: TestClient):
+    import asyncio
+
+    from services.music.dto import PlaylistDTO, Service, TrackDTO
+
+    email = "parallel_user@example.com"
+    password = "SecurePassword123!"
+    client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "Parallel"})
+    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    mock_ym_client = MagicMock()
+    mock_ym_client.me.account.full_name = "YM"
+    mock_ym_client.me.account.login = "ym"
+    mock_ym_client.me.account.uid = 1
+    with patch("yandex_music.Client") as mock_ym:
+        mock_ym.return_value.init.return_value = mock_ym_client
+        assert client.post("/api/services/yandex/connect", json={"token": "ym_tok"}, headers=headers).status_code == 200
+
+    with patch("vkpymusic.Service"):
+        assert client.post("/api/services/vk/connect", json={"token": "vk_tok"}, headers=headers).status_code == 200
+
+    with patch("app.api.services.YTMusic") as mock_yt:
+        mock_yt.return_value.get_account_info.return_value = {"accountName": "YT"}
+        assert client.post("/api/services/youtube/connect", json={"token": '{"a": 1}'}, headers=headers).status_code == 200
+
+    async def fake_playlists(service: str, **_kwargs):
+        if service == "yandex":
+            return [PlaylistDTO(service=Service.YANDEX, service_id="p1", title="YM List")]
+        if service == "vk":
+            await asyncio.sleep(1.0)
+            return []
+        raise RuntimeError("yt failed")
+
+    async def fake_favorites(service: str, **_kwargs):
+        if service == "yandex":
+            return [TrackDTO(service=Service.YANDEX, service_id="t1", title="YM Track", artists=("Artist",))]
+        if service == "vk":
+            await asyncio.sleep(1.0)
+            return []
+        raise RuntimeError("yt failed")
+
+    with (
+        patch("app.api.music.aggregator.REQUEST_TIMEOUT_SECONDS", 0.05),
+        patch("app.api.music.aggregator.get_user_playlists", side_effect=fake_playlists),
+        patch("app.api.music.aggregator.get_user_favorites", side_effect=fake_favorites),
+    ):
+        pls_resp = client.get("/api/music/me/playlists", headers=headers)
+        assert pls_resp.status_code == 200
+        assert [p["service_id"] for p in pls_resp.json()] == ["p1"]
+
+        favs_resp = client.get("/api/music/me/favorites", headers=headers)
+        assert favs_resp.status_code == 200
+        assert [t["service_id"] for t in favs_resp.json()] == ["t1"]
+
+
+
