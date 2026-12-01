@@ -1,5 +1,5 @@
 import { fetchLikedPage } from "./api.ts";
-import { sendLike, setLikedCache, takeLegacyLikes } from "./favorites.ts";
+import { setLikedCache } from "./favorites.ts";
 import { migrateBrowserUploads } from "./library.ts";
 import { trackFromRead } from "./music/convert.ts";
 import type { TrackRead } from "./music/types.ts";
@@ -11,14 +11,6 @@ let running: Promise<void> | null = null;
 
 async function run() {
     await migrateBrowserUploads();
-
-    for (const track of takeLegacyLikes()) {
-        try {
-            await sendLike(track);
-        } catch {
-            continue;
-        }
-    }
 
     const items: TrackRead[] = [];
     for (let page = 0; page < MAX_PAGES; page++) {
