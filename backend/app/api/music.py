@@ -281,18 +281,8 @@ async def get_my_playlists(
     res = await db.exec(stmt)
     accounts = res.all()
 
-    all_playlists: list[PlaylistRead] = []
-    for acc in accounts:
-        pls = await aggregator.get_user_playlists(
-            service=acc.service,
-            token=acc.token,
-            extra_data=acc.extra_data,
-            account_id=acc.account_id,
-        )
-        for p in pls:
-            all_playlists.append(PlaylistRead(**p.to_frontend_dict()))
-
-    return all_playlists
+    pls, _ = await aggregator.get_all_user_playlists(accounts)
+    return [PlaylistRead(**p.to_frontend_dict()) for p in pls]
 
 
 @router.get("/me/favorites", response_model=list[TrackRead])
@@ -309,19 +299,12 @@ async def get_my_favorites(
     res = await db.exec(stmt)
     accounts = res.all()
 
+    tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit)
     all_tracks: list[TrackRead] = []
-    for acc in accounts:
-        tracks = await aggregator.get_user_favorites(
-            service=acc.service,
-            token=acc.token,
-            extra_data=acc.extra_data,
-            account_id=acc.account_id,
-            limit=limit,
-        )
-        for t in tracks:
-            t_dict = t.to_frontend_dict()
-            t_dict["liked"] = True
-            all_tracks.append(TrackRead(**t_dict))
+    for t in tracks:
+        t_dict = t.to_frontend_dict()
+        t_dict["liked"] = True
+        all_tracks.append(TrackRead(**t_dict))
 
     return all_tracks
 
@@ -402,24 +385,14 @@ async def get_my_liked(
     res_acc = await db.exec(stmt_acc)
     accounts = res_acc.all()
 
-    for acc in accounts:
-        try:
-            tracks = await aggregator.get_user_favorites(
-                service=acc.service,
-                token=acc.token,
-                extra_data=acc.extra_data,
-                account_id=acc.account_id,
-                limit=limit + offset,
-            )
-            for t in tracks:
-                key = f"{t.service.value.lower()}:{t.service_id}"
-                if key not in seen_keys:
-                    seen_keys.add(key)
-                    t_dict = t.to_frontend_dict()
-                    t_dict["liked"] = True
-                    merged_tracks.append(TrackRead(**t_dict))
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Error fetching favorites from service %s: %s", acc.service, e)
+    service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit + offset)
+    for t in service_tracks:
+        key = f"{t.service.value.lower()}:{t.service_id}"
+        if key not in seen_keys:
+            seen_keys.add(key)
+            t_dict = t.to_frontend_dict()
+            t_dict["liked"] = True
+            merged_tracks.append(TrackRead(**t_dict))
 
     return merged_tracks[offset : offset + limit]
 

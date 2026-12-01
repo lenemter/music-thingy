@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, ClassVar
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, ClassVar, Protocol, TypeVar
 
 from app.config import settings
 
@@ -26,6 +27,16 @@ from .youtube_music import YouTubeMusicAdapter
 
 log = logging.getLogger(__name__)
 
+_K = TypeVar("_K")
+_R = TypeVar("_R")
+
+
+class ServiceCredentials(Protocol):
+    service: str
+    token: str | None
+    extra_data: str | None
+    account_id: str | None
+
 
 class MusicAggregator:
     """Aggregates searches and track/media retrieval across music services.
@@ -33,6 +44,8 @@ class MusicAggregator:
     Supports dynamic adapter registration, user-scoped adapters with individual
     authorization credentials, and personal library retrieval (playlists, favorites).
     """
+
+    REQUEST_TIMEOUT_SECONDS: float = 10.0
 
     ADAPTER_CLASSES: ClassVar[dict[Service, type[BaseMusicAdapter]]] = {
         Service.YANDEX: YandexMusicAdapter,
@@ -125,6 +138,102 @@ class MusicAggregator:
 
         return self.get_adapter(srv)
 
+    async def _gather_with_timeout(
+        self,
+        items: Sequence[_K],
+        worker: Callable[[_K], Awaitable[_R]],
+        service_of: Callable[[_K], Service],
+        error_result: Callable[[Service, ErrorKind, str], _R],
+        action_label: str,
+    ) -> list[_R]:
+        """Run per-service async calls concurrently with a per-service timeout and error capture."""
+        if not items:
+            return []
+
+        async def _run_one(item: _K) -> _R:
+            srv = service_of(item)
+            try:
+                return await asyncio.wait_for(
+                    worker(item),
+                    timeout=self.REQUEST_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                log.warning("Timed out during %s for service %s", action_label, srv.value)
+                return error_result(srv, ErrorKind.TIMEOUT, "Сервис не ответил вовремя")
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s failed for service %s: %s", action_label, srv.value, e)
+                return error_result(srv, ErrorKind.UNAVAILABLE, str(e))
+
+        return list(await asyncio.gather(*(_run_one(item) for item in items), return_exceptions=False))
+
+    async def get_all_user_playlists(
+        self,
+        accounts: Sequence[ServiceCredentials],
+        limit: int = 50,
+    ) -> tuple[list[PlaylistDTO], list[ServiceErrorDTO]]:
+        """Fetch playlists concurrently across all given user service accounts."""
+        def _resolve_srv(acc: ServiceCredentials) -> Service:
+            return CODE_TO_SERVICE_MAP.get(acc.service.lower(), Service.YANDEX)
+
+        async def _fetch(acc: ServiceCredentials) -> tuple[list[PlaylistDTO], ServiceErrorDTO | None]:
+            items = await self.get_user_playlists(
+                service=acc.service,
+                token=acc.token,
+                extra_data=acc.extra_data,
+                account_id=acc.account_id,
+                limit=limit,
+            )
+            return items, None
+
+        results = await self._gather_with_timeout(
+            accounts,
+            _fetch,
+            _resolve_srv,
+            lambda srv, kind, msg: ([], ServiceErrorDTO(service=srv, kind=kind, message=msg)),
+            "get_user_playlists",
+        )
+        playlists: list[PlaylistDTO] = []
+        errors: list[ServiceErrorDTO] = []
+        for batch, err in results:
+            playlists.extend(batch)
+            if err:
+                errors.append(err)
+        return playlists, errors
+
+    async def get_all_user_favorites(
+        self,
+        accounts: Sequence[ServiceCredentials],
+        limit: int = 50,
+    ) -> tuple[list[TrackDTO], list[ServiceErrorDTO]]:
+        """Fetch favorite tracks concurrently across all given user service accounts."""
+        def _resolve_srv(acc: ServiceCredentials) -> Service:
+            return CODE_TO_SERVICE_MAP.get(acc.service.lower(), Service.YANDEX)
+
+        async def _fetch(acc: ServiceCredentials) -> tuple[list[TrackDTO], ServiceErrorDTO | None]:
+            items = await self.get_user_favorites(
+                service=acc.service,
+                token=acc.token,
+                extra_data=acc.extra_data,
+                account_id=acc.account_id,
+                limit=limit,
+            )
+            return items, None
+
+        results = await self._gather_with_timeout(
+            accounts,
+            _fetch,
+            _resolve_srv,
+            lambda srv, kind, msg: ([], ServiceErrorDTO(service=srv, kind=kind, message=msg)),
+            "get_user_favorites",
+        )
+        tracks: list[TrackDTO] = []
+        errors: list[ServiceErrorDTO] = []
+        for batch, err in results:
+            tracks.extend(batch)
+            if err:
+                errors.append(err)
+        return tracks, errors
+
     async def get_user_playlists(
         self,
         service: Service | str,
@@ -197,17 +306,18 @@ class MusicAggregator:
 
         async def _query_service(srv: Service) -> SearchResultDTO:
             adapter = (user_adapters and user_adapters.get(srv)) or self._adapters[srv]
-            try:
-                return await asyncio.to_thread(adapter.search, query, types, limit_per_service)
-            except Exception as e:  # noqa: BLE001
-                log.warning("Search failed for service %s: %s", srv, e)
-                return SearchResultDTO(
-                    query=query,
-                    errors=(ServiceErrorDTO(service=srv, kind=ErrorKind.UNAVAILABLE, message=str(e)),),
-                )
+            return await asyncio.to_thread(adapter.search, query, types, limit_per_service)
 
-        tasks = [_query_service(s) for s in target_services]
-        results = await asyncio.gather(*tasks, return_exceptions=False) if tasks else []
+        results = await self._gather_with_timeout(
+            target_services,
+            _query_service,
+            lambda srv: srv,
+            lambda srv, kind, msg: SearchResultDTO(
+                query=query,
+                errors=(ServiceErrorDTO(service=srv, kind=kind, message=msg),),
+            ),
+            "search",
+        )
 
         all_tracks: list[TrackDTO] = []
         all_artists: list[ArtistDTO] = []
