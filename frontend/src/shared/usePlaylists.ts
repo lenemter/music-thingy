@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchMyPlaylists } from "./api.ts";
 import { syncLikes } from "./likesSync.ts";
-import { getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
+import { clearLikedCache, getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
 import { getUserPlaylists, subscribePlaylists } from "./playlists.ts";
 import { getHistory, getPlaylistPlays, subscribeHistory } from "./history.ts";
 import { getHiddenPlaylists, subscribeHiddenPlaylists } from "./hiddenPlaylists.ts";
@@ -138,6 +138,8 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     useEffect(() => {
         if (email) {
             syncLikes();
+        } else {
+            clearLikedCache();
         }
     }, [email, onlineKey]);
 
