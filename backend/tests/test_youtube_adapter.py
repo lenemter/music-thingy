@@ -309,9 +309,11 @@ def test_get_user_playlists(adapter, yt):
     yt.get_library_playlists.assert_called_once_with(limit=10)
 
 
-def test_get_user_playlists_swallows_errors(adapter, yt):
+def test_get_user_playlists_raises_adapter_error(adapter, yt):
     yt.get_library_playlists.side_effect = RuntimeError("boom")
-    assert adapter.get_user_playlists() == []
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_user_playlists()
+    assert exc.value.kind is ErrorKind.UNKNOWN
 
 
 def test_get_user_favorites(adapter, yt):
@@ -321,9 +323,11 @@ def test_get_user_favorites(adapter, yt):
     yt.get_liked_songs.assert_called_once_with(limit=5)
 
 
-def test_get_user_favorites_swallows_errors(adapter, yt):
-    yt.get_liked_songs.side_effect = RuntimeError("boom")
-    assert adapter.get_user_favorites() == []
+def test_get_user_favorites_raises_adapter_error(adapter, yt):
+    yt.get_liked_songs.side_effect = RuntimeError("HTTP 401 Unauthorized")
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_user_favorites()
+    assert exc.value.kind is ErrorKind.AUTH_FAILED
 
 
 def test_set_track_like(adapter, yt):

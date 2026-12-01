@@ -10,7 +10,7 @@ import { trackFromFile } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
 import { coverUrl } from "./coverTemplates.ts";
 import { plural, trackCount } from "./format.ts";
-import type { PlaylistRead, ServiceId } from "./music/types.ts";
+import type { PlaylistRead, ServiceError, ServiceId } from "./music/types.ts";
 import type { Service, Track, User, UserFile } from "./types.ts";
 
 export const LIKED_PLAYLIST_ID = "liked";
@@ -109,6 +109,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     const email = user?.email;
     const [version, setVersion] = useState(0);
     const [servicePlaylists, setServicePlaylists] = useState<PlaylistRead[]>(() => readCache(PLAYLISTS_CACHE, email));
+    const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const online = services.filter((service) => service.online).map((service) => service.id);
     const onlineKey = online.join(",");
@@ -142,6 +143,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     useEffect(() => {
         if (!email || onlineKey === "") {
+            setServiceErrors([]);
             setIsLoading(false);
             return;
         }
@@ -155,10 +157,14 @@ export function usePlaylists(user: User | null, services: Service[], files: User
                 return;
             }
             if (playlistsResult.status === "fulfilled") {
-                const merged = mergeWithCache(playlistsResult.value, readCache<PlaylistRead>(PLAYLISTS_CACHE, email), onlineIds)
+                const { items, errors } = playlistsResult.value;
+                const merged = mergeWithCache(items, readCache<PlaylistRead>(PLAYLISTS_CACHE, email), onlineIds)
                     .map((item) => ({ ...item, tracks: null }));
                 writeCache(PLAYLISTS_CACHE, email, merged);
                 setServicePlaylists(merged);
+                setServiceErrors(errors ?? []);
+            } else {
+                setServiceErrors([]);
             }
             setIsLoading(false);
         });
@@ -244,7 +250,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     const wave = useMemo(() => buildWave(playlists, recentTracks, getHistory()), [playlists, recentTracks]);
 
-    return { playlists, isLoading, recentTracks, continuePlaylists, wave };
+    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave };
 }
 
 const RECENT_COUNT = 10;

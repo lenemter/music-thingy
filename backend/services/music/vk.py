@@ -361,30 +361,24 @@ class VkMusicAdapter(BaseMusicAdapter):
         account_id: str | None = None,
         limit: int = 50,
     ) -> list[PlaylistDTO]:
-        try:
-            owner_id = int(account_id) if account_id and account_id.lstrip("-").isdigit() else None
-            if not owner_id:
-                return []
+        owner_id = int(account_id) if account_id and account_id.lstrip("-").isdigit() else None
+        if not owner_id:
+            return []
+        with self._throttled(), _translate_errors():
             batch = self._vk.get_playlists_by_userid(owner_id, count=limit) or []
             return [p_dto for p in batch if (p_dto := _to_playlist(p)) is not None]
-        except Exception as e:  # noqa: BLE001
-            log.warning("Failed to fetch VK playlists: %s", e)
-            return []
 
     def get_user_favorites(
         self,
         account_id: str | None = None,
         limit: int = 50,
     ) -> list[TrackDTO]:
-        try:
-            owner_id = int(account_id) if account_id and account_id.lstrip("-").isdigit() else None
-            if not owner_id:
-                return []
+        owner_id = int(account_id) if account_id and account_id.lstrip("-").isdigit() else None
+        if not owner_id:
+            return []
+        with self._throttled(), _translate_errors():
             songs = self._vk.get_songs_by_userid(owner_id, count=limit) or []
             return [t_dto for s in songs if (t_dto := _to_track(s, with_url=True)) is not None]
-        except Exception as e:  # noqa: BLE001
-            log.warning("Failed to fetch VK favorites: %s", e)
-            return []
 
     def set_track_like(
         self,

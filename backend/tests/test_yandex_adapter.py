@@ -254,3 +254,27 @@ def test_adapter_get_album(mock_client_cls):
     assert alb.tracks is not None
     assert len(alb.tracks) == 1
     assert alb.tracks[0].title == "Album Track"
+
+
+@patch("services.music.yandex.Client")
+def test_yandex_user_library_raises_adapter_error(mock_client_cls):
+    import pytest
+    from yandex_music.exceptions import UnauthorizedError
+
+    from services.music.base import AdapterError
+    from services.music.dto import ErrorKind
+
+    mock_client = MagicMock()
+    mock_client_cls.return_value.init.return_value = mock_client
+    mock_client.users_playlists_list.side_effect = UnauthorizedError("expired")
+    mock_client.users_likes_tracks.side_effect = UnauthorizedError("expired")
+
+    adapter = YandexMusicAdapter(token="tok")
+
+    with pytest.raises(AdapterError) as exc_pl:
+        adapter.get_user_playlists()
+    assert exc_pl.value.kind is ErrorKind.AUTH_FAILED
+
+    with pytest.raises(AdapterError) as exc_fav:
+        adapter.get_user_favorites()
+    assert exc_fav.value.kind is ErrorKind.AUTH_FAILED

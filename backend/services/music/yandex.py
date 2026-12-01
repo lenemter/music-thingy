@@ -332,12 +332,8 @@ class YandexMusicAdapter(BaseMusicAdapter):
         limit: int = 50,
     ) -> list[PlaylistDTO]:
         with _translate_errors():
-            try:
-                pls = self._client.users_playlists_list() or []
-                return [p_dto for p in pls if (p_dto := _to_playlist(p)) is not None][:limit]
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch Yandex playlists: %s", e)
-                return []
+            pls = self._client.users_playlists_list() or []
+            return [p_dto for p in pls if (p_dto := _to_playlist(p)) is not None][:limit]
 
     def get_user_favorites(
         self,
@@ -345,15 +341,11 @@ class YandexMusicAdapter(BaseMusicAdapter):
         limit: int = 50,
     ) -> list[TrackDTO]:
         with _translate_errors():
-            try:
-                likes = self._client.users_likes_tracks()
-                if not likes:
-                    return []
-                tracks = likes.fetch_tracks() or []
-                return [t_dto for t in tracks if (t_dto := _to_track(t)) is not None][:limit]
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch Yandex favorites: %s", e)
+            likes = self._client.users_likes_tracks()
+            if not likes:
                 return []
+            tracks = likes.fetch_tracks() or []
+            return [t_dto for t in tracks if (t_dto := _to_track(t)) is not None][:limit]
 
     def set_track_like(
         self,

@@ -377,8 +377,9 @@ def test_user_personal_playlists_and_favorites(client: TestClient):
 
     assert pls_resp.status_code == 200
     pls_data = pls_resp.json()
-    assert len(pls_data) == 1
-    assert pls_data[0]["name"] == "Personal Favorites"
+    assert len(pls_data["items"]) == 1
+    assert pls_data["items"][0]["name"] == "Personal Favorites"
+    assert pls_data["errors"] == []
 
     with patch("app.api.music.aggregator.get_user_favorites", new_callable=AsyncMock) as mock_get_favs:
         mock_get_favs.return_value = [mock_track]
@@ -386,9 +387,10 @@ def test_user_personal_playlists_and_favorites(client: TestClient):
 
     assert favs_resp.status_code == 200
     favs_data = favs_resp.json()
-    assert len(favs_data) == 1
-    assert favs_data[0]["title"] == "Loved Song"
-    assert favs_data[0]["liked"] is True
+    assert len(favs_data["items"]) == 1
+    assert favs_data["items"][0]["title"] == "Loved Song"
+    assert favs_data["items"][0]["liked"] is True
+    assert favs_data["errors"] == []
 
 
 def test_youtube_device_code_endpoint(client: TestClient):
@@ -611,11 +613,23 @@ def test_me_playlists_and_favorites_parallel_with_timeout_and_errors(client: Tes
     ):
         pls_resp = client.get("/api/music/me/playlists", headers=headers)
         assert pls_resp.status_code == 200
-        assert [p["service_id"] for p in pls_resp.json()] == ["p1"]
+        pls_json = pls_resp.json()
+        assert [p["service_id"] for p in pls_json["items"]] == ["p1"]
+        assert {e["service"]: e["kind"] for e in pls_json["errors"]} == {
+            "vk": "timeout",
+            "youtube": "unavailable",
+        }
+        yt_err = next(e for e in pls_json["errors"] if e["service"] == "youtube")
+        assert yt_err["message"] == "Сервис временно недоступен"
 
         favs_resp = client.get("/api/music/me/favorites", headers=headers)
         assert favs_resp.status_code == 200
-        assert [t["service_id"] for t in favs_resp.json()] == ["t1"]
+        favs_json = favs_resp.json()
+        assert [t["service_id"] for t in favs_json["items"]] == ["t1"]
+        assert {e["service"]: e["kind"] for e in favs_json["errors"]} == {
+            "vk": "timeout",
+            "youtube": "unavailable",
+        }
 
 
 

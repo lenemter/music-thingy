@@ -1,5 +1,15 @@
 import type { Service, User } from "./types.ts";
-import type { MusicSearchResponse, PlaybackInfo, PlaylistRead, ServiceConnection, ServiceItem, TrackRead, DeviceCode } from "./music/types.ts";
+import type {
+    DeviceCode,
+    MusicSearchResponse,
+    MyFavoritesResponse,
+    MyPlaylistsResponse,
+    PlaybackInfo,
+    PlaylistRead,
+    ServiceConnection,
+    ServiceItem,
+    TrackRead,
+} from "./music/types.ts";
 
 const TOKENS_KEY = "signal-tokens";
 const USER_KEY = "signal-user";
@@ -296,7 +306,7 @@ export async function fetchPlayback(service: string, serviceId: string): Promise
     return requestJson(`/api/music/playback/${service}/${encodeURIComponent(serviceId)}`);
 }
 
-export async function fetchMyPlaylists(): Promise<PlaylistRead[]> {
+export async function fetchMyPlaylists(): Promise<MyPlaylistsResponse> {
     return requestJson("/api/music/me/playlists");
 }
 
@@ -304,7 +314,7 @@ export async function fetchServicePlaylist(service: string, serviceId: string): 
     return requestJson(`/api/music/playlists/${service}/${encodeURIComponent(serviceId)}`);
 }
 
-export async function fetchFavorites(): Promise<TrackRead[]> {
+export async function fetchFavorites(): Promise<MyFavoritesResponse> {
     return requestJson("/api/music/me/favorites?limit=100");
 }
 
