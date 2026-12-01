@@ -20,13 +20,12 @@ import { plural, trackCount } from "../shared/format.ts";
 import { openAddToPlaylist } from "../shared/playlists.ts";
 import { trackFromFile } from "../shared/music/convert.ts";
 import { getServiceName } from "../shared/music/services.ts";
-import type { ServiceError } from "../shared/music/types.ts";
+import type { ServiceError, ServiceId } from "../shared/music/types.ts";
 import { playedDuration } from "../shared/player/trims.ts";
 import type { LibraryPlaylist } from "../shared/usePlaylists.ts";
 import type { Track } from "../shared/types.ts";
 import PlusIcon from "../shared/icons/plus.svg?react";
 import { EyeIcon, EyeOffIcon } from "../entities/EyeIcons.tsx";
-import { setPlaylistHidden } from "../shared/hiddenPlaylists.ts";
 
 type LibraryPageProps = {
     user: User
@@ -48,6 +47,7 @@ type LibraryPageProps = {
     onCreatePlaylist: () => void
     onRenamePlaylist: (playlist: LibraryPlaylist) => void
     onDeletePlaylist: (playlist: LibraryPlaylist) => void
+    onTogglePlaylistHidden: (service: ServiceId, serviceId: string, hidden: boolean) => Promise<void>
     onPlayTrack: (track: Track, queue: Track[]) => void
     onOpenSources: () => void
 }
@@ -56,7 +56,7 @@ function LibraryPage(props: LibraryPageProps) {
     const { user, services, files, playingFileId, onFilesChange, onPlay, onDeleted } = props;
     const { onLogout, onSearch, onServicesChange } = props;
     const { playlists, playlistErrors = [], isLoadingPlaylists, openPlaylistId, currentTrackId } = props;
-    const { onOpenPlaylist, onCreatePlaylist, onRenamePlaylist, onDeletePlaylist, onPlayTrack, onOpenSources } = props;
+    const { onOpenPlaylist, onCreatePlaylist, onRenamePlaylist, onDeletePlaylist, onTogglePlaylistHidden, onPlayTrack, onOpenSources } = props;
     const openPlaylist = playlists.find((playlist) => playlist.id === openPlaylistId) ?? null;
     const hasServicePlaylists = playlists.some((playlist) => playlist.kind === "service");
     const visiblePlaylists = playlists.filter((playlist) => !playlist.hidden);
@@ -83,7 +83,7 @@ function LibraryPage(props: LibraryPageProps) {
                         className="playlist-hide-toggle"
                         title={playlist.hidden ? "Показать плейлист" : "Скрыть плейлист"}
                         aria-label={playlist.hidden ? "Показать плейлист «" + playlist.name + "»" : "Скрыть плейлист «" + playlist.name + "»"}
-                        onClick={() => setPlaylistHidden(playlist.service, playlist.serviceId, !playlist.hidden).catch(() => undefined)}
+                        onClick={() => onTogglePlaylistHidden(playlist.service, playlist.serviceId, !playlist.hidden).catch(() => undefined)}
                     >
                         {playlist.hidden ? <EyeIcon size={16}/> : <EyeOffIcon size={16}/>}
                     </button>

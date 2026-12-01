@@ -94,7 +94,7 @@ function App() {
     }, [isSheetOpening]);
     const [files, setFiles] = useState<UserFile[]>([]);
     const [servicesReady, setServicesReady] = useState(false);
-    const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave } = usePlaylists(user, services, files, servicesReady);
+    const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave, togglePlaylistHidden } = usePlaylists(user, services, files, servicesReady);
 
     const activeWaveSeed = player.isEndless ? waveSeed : isWaveResumed ? undefined : waveSeed;
 
@@ -399,6 +399,7 @@ function App() {
                       onCreatePlaylist={() => setNameModal({ mode: "create" })}
                       onRenamePlaylist={(playlist) => setNameModal({ mode: "rename", playlist })}
                       onDeletePlaylist={handleDeletePlaylist}
+                      onTogglePlaylistHidden={togglePlaylistHidden}
                       onPlayTrack={player.playTrack}
                       onOpenSources={() => openOverlay("sources")}
                   />

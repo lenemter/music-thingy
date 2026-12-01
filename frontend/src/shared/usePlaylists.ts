@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchMyPlaylists } from "./api.ts";
+import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
 import { syncLikes } from "./likesSync.ts";
 import { clearLikedCache, getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
 import { getUserPlaylists, subscribePlaylists } from "./playlists.ts";
 import { getHistory, getPlaylistPlays, subscribeHistory } from "./history.ts";
-import { clearHiddenPlaylists, getHiddenPlaylists, subscribeHiddenPlaylists, syncHiddenPlaylists } from "./hiddenPlaylists.ts";
 import { seededShuffle } from "./waveStream.ts";
 import { trackFromFile } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
@@ -97,9 +96,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         const stopLikes = subscribeLikes(update);
         const stopPlaylists = subscribePlaylists(update);
         const stopHistory = subscribeHistory(update);
-        const stopHidden = subscribeHiddenPlaylists(update);
         return () => {
-            stopHidden();
             stopLikes();
             stopPlaylists();
             stopHistory();
@@ -108,7 +105,6 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     useEffect(() => {
         setServicePlaylists([]);
-        clearHiddenPlaylists();
         setVersion((value) => value + 1);
     }, [email]);
 
@@ -123,7 +119,6 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     useEffect(() => {
         if (!email || onlineKey === "") {
             setServicePlaylists([]);
-            clearHiddenPlaylists();
             setServiceErrors([]);
             setIsLoading(false);
             return;
@@ -138,12 +133,10 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             }
             if (playlistsResult.status === "fulfilled") {
                 const { items, errors } = playlistsResult.value;
-                syncHiddenPlaylists(items);
                 setServicePlaylists(items.map((item) => ({ ...item, tracks: null })));
                 setServiceErrors(errors ?? []);
             } else {
                 setServicePlaylists([]);
-                clearHiddenPlaylists();
                 setServiceErrors([]);
             }
             setIsLoading(false);
@@ -183,7 +176,6 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             });
         }
 
-        const hiddenIds = getHiddenPlaylists();
         for (const playlist of servicePlaylists) {
             const serviceName = getServiceName(playlist.service);
             const isOnline = !offline.includes(playlist.service);
@@ -204,7 +196,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
                 serviceId: playlist.service_id,
                 externalUrl: playlist.external_url ?? undefined,
                 unavailable: isOnline ? undefined : serviceName,
-                hidden: hiddenIds.includes("service:" + playlist.service + ":" + playlist.service_id),
+                hidden: Boolean(playlist.hidden),
             });
         }
 
@@ -230,7 +222,30 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     const wave = useMemo(() => buildWave(playlists, recentTracks, getHistory()), [playlists, recentTracks]);
 
-    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave };
+    async function togglePlaylistHidden(service: ServiceId, serviceId: string, hidden: boolean) {
+        const update = (value: boolean) => {
+            setServicePlaylists((prev) =>
+                prev.map((item) =>
+                    item.service === service && item.service_id === serviceId
+                        ? { ...item, hidden: value }
+                        : item,
+                ),
+            );
+        };
+        update(hidden);
+        try {
+            if (hidden) {
+                await hideServicePlaylist(service, serviceId);
+            } else {
+                await unhideServicePlaylist(service, serviceId);
+            }
+        } catch (err) {
+            update(!hidden);
+            throw err;
+        }
+    }
+
+    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave, togglePlaylistHidden };
 }
 
 const RECENT_COUNT = 10;
