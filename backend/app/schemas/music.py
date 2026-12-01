@@ -99,3 +99,13 @@ class MusicSearchResponse(BaseModel):
     artists: list[ArtistRead] = []
     playlists: list[PlaylistRead] = []
     errors: list[ServiceErrorRead] = []
+
+
+class MyPlaylistsResponse(BaseModel):
+    items: list[PlaylistRead] = []
+    errors: list[ServiceErrorRead] = []
+
+
+class MyFavoritesResponse(BaseModel):
+    items: list[TrackRead] = []
+    errors: list[ServiceErrorRead] = []

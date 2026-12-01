@@ -85,6 +85,10 @@ def _translate_errors() -> Iterator[None]:
         if kind is ErrorKind.UNKNOWN:
             kind = ErrorKind.UNAVAILABLE
         raise AdapterError(kind, msg, status) from e
+    except Exception as e:
+        msg = str(e)
+        kind, status = _kind_from_message(msg)
+        raise AdapterError(kind, msg, status) from e
 
 
 _COVER_SIZE = 1200
@@ -395,39 +399,23 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
         account_id: str | None = None,
         limit: int = 50,
     ) -> list[PlaylistDTO]:
-        if self._data_api is not None:
-            try:
-                return self._data_api.user_playlists(limit=None)
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch YouTube playlists via Data API: %s", e)
-                return []
         with _translate_errors():
-            try:
-                items = self._yt.get_library_playlists(limit=limit) or []
-                return [p_dto for i in items if (p_dto := _to_playlist(i)) is not None]
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch YouTube playlists: %s", e)
-                return []
+            if self._data_api is not None:
+                return self._data_api.user_playlists(limit=None)
+            items = self._yt.get_library_playlists(limit=limit) or []
+            return [p_dto for i in items if (p_dto := _to_playlist(i)) is not None]
 
     def get_user_favorites(
         self,
         account_id: str | None = None,
         limit: int = 50,
     ) -> list[TrackDTO]:
-        if self._data_api is not None:
-            try:
-                return self._data_api.liked_tracks(limit=limit)
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch YouTube favorites via Data API: %s", e)
-                return []
         with _translate_errors():
-            try:
-                liked = self._yt.get_liked_songs(limit=limit) or {}
-                items = liked.get("tracks") or []
-                return [t_dto for i in items if (t_dto := _to_track(i)) is not None][:limit]
-            except Exception as e:  # noqa: BLE001
-                log.warning("Failed to fetch YouTube favorites: %s", e)
-                return []
+            if self._data_api is not None:
+                return self._data_api.liked_tracks(limit=limit)
+            liked = self._yt.get_liked_songs(limit=limit) or {}
+            items = liked.get("tracks") or []
+            return [t_dto for i in items if (t_dto := _to_track(i)) is not None][:limit]
 
     def set_track_like(
         self,

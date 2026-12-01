@@ -27,6 +27,8 @@ from app.schemas.music import (
     LikeRequest,
     LikeResponse,
     MusicSearchResponse,
+    MyFavoritesResponse,
+    MyPlaylistsResponse,
     PlaybackInfo,
     PlaylistRead,
     ServiceErrorRead,
@@ -268,11 +270,11 @@ async def search_music(
     )
 
 
-@router.get("/me/playlists", response_model=list[PlaylistRead])
+@router.get("/me/playlists", response_model=MyPlaylistsResponse)
 async def get_my_playlists(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
-) -> list[PlaylistRead]:
+) -> MyPlaylistsResponse:
     """Retrieve user's library playlists from all connected external services."""
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
@@ -281,16 +283,27 @@ async def get_my_playlists(
     res = await db.exec(stmt)
     accounts = res.all()
 
-    pls, _ = await aggregator.get_all_user_playlists(accounts)
-    return [PlaylistRead(**p.to_frontend_dict()) for p in pls]
+    pls, errors = await aggregator.get_all_user_playlists(accounts)
+    return MyPlaylistsResponse(
+        items=[PlaylistRead(**p.to_frontend_dict()) for p in pls],
+        errors=[
+            ServiceErrorRead(
+                service=err.service.value,
+                kind=err.kind.value,
+                message=err.message,
+                status_code=err.status_code,
+            )
+            for err in errors
+        ],
+    )
 
 
-@router.get("/me/favorites", response_model=list[TrackRead])
+@router.get("/me/favorites", response_model=MyFavoritesResponse)
 async def get_my_favorites(
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: int = Query(50, ge=1, le=100),
-) -> list[TrackRead]:
+) -> MyFavoritesResponse:
     """Retrieve user's favorite / liked tracks from all connected external services."""
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
@@ -299,14 +312,25 @@ async def get_my_favorites(
     res = await db.exec(stmt)
     accounts = res.all()
 
-    tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit)
+    tracks, errors = await aggregator.get_all_user_favorites(accounts, limit=limit)
     all_tracks: list[TrackRead] = []
     for t in tracks:
         t_dict = t.to_frontend_dict()
         t_dict["liked"] = True
         all_tracks.append(TrackRead(**t_dict))
 
-    return all_tracks
+    return MyFavoritesResponse(
+        items=all_tracks,
+        errors=[
+            ServiceErrorRead(
+                service=err.service.value,
+                kind=err.kind.value,
+                message=err.message,
+                status_code=err.status_code,
+            )
+            for err in errors
+        ],
+    )
 
 
 @router.get("/me/liked", response_model=list[TrackRead])

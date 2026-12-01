@@ -19,6 +19,8 @@ import LikeButton from "../entities/LikeButton.tsx";
 import { plural, trackCount } from "../shared/format.ts";
 import { openAddToPlaylist } from "../shared/playlists.ts";
 import { trackFromFile } from "../shared/music/convert.ts";
+import { getServiceName } from "../shared/music/services.ts";
+import type { ServiceError } from "../shared/music/types.ts";
 import { playedDuration } from "../shared/player/trims.ts";
 import type { LibraryPlaylist } from "../shared/usePlaylists.ts";
 import type { Track } from "../shared/types.ts";
@@ -38,6 +40,7 @@ type LibraryPageProps = {
     onSearch: (query: string) => void
     onServicesChange: (services: Service[]) => void
     playlists: LibraryPlaylist[]
+    playlistErrors?: ServiceError[]
     isLoadingPlaylists: boolean
     openPlaylistId: string | null
     currentTrackId: string | null
@@ -52,7 +55,7 @@ type LibraryPageProps = {
 function LibraryPage(props: LibraryPageProps) {
     const { user, services, files, playingFileId, onFilesChange, onPlay, onDeleted } = props;
     const { onLogout, onSearch, onServicesChange } = props;
-    const { playlists, isLoadingPlaylists, openPlaylistId, currentTrackId } = props;
+    const { playlists, playlistErrors = [], isLoadingPlaylists, openPlaylistId, currentTrackId } = props;
     const { onOpenPlaylist, onCreatePlaylist, onRenamePlaylist, onDeletePlaylist, onPlayTrack, onOpenSources } = props;
     const openPlaylist = playlists.find((playlist) => playlist.id === openPlaylistId) ?? null;
     const hasServicePlaylists = playlists.some((playlist) => playlist.kind === "service");
@@ -183,6 +186,11 @@ function LibraryPage(props: LibraryPageProps) {
                     <h2>Плейлисты</h2>
                     {isLoadingPlaylists && <span className="mono">обновляем из сервисов…</span>}
                 </div>
+                {!isLoadingPlaylists && playlistErrors.map((item) => (
+                    <p key={item.service} className="search-note error">
+                        {getServiceName(item.service)}: {item.message}
+                    </p>
+                ))}
                 <div className="playlist-grid">
                     {visiblePlaylists.map(renderPlaylistCard)}
                     {isLoadingPlaylists && !hasServicePlaylists && [0, 1, 2].map((index) => (

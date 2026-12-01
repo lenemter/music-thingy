@@ -7,7 +7,7 @@ from typing import Any, ClassVar, Protocol, TypeVar
 
 from app.config import settings
 
-from .base import BaseMusicAdapter
+from .base import AdapterError, BaseMusicAdapter
 from .dto import (
     CODE_TO_SERVICE_MAP,
     SERVICE_CODE_MAP,
@@ -26,6 +26,20 @@ from .yandex import YandexMusicAdapter
 from .youtube_music import YouTubeMusicAdapter
 
 log = logging.getLogger(__name__)
+
+_FRIENDLY_ERROR_MESSAGES: dict[ErrorKind, str] = {
+    ErrorKind.TIMEOUT: "Сервис не ответил вовремя",
+    ErrorKind.AUTH_FAILED: "Нужно подключить аккаунт заново",
+    ErrorKind.RATE_LIMIT: "Слишком много запросов, попробуйте позже",
+    ErrorKind.QUOTA_EXCEEDED: "Исчерпан лимит запросов к сервису",
+    ErrorKind.NOT_SUPPORTED: "Сервис не поддерживается",
+    ErrorKind.UNAVAILABLE: "Сервис временно недоступен",
+    ErrorKind.UNKNOWN: "Не удалось загрузить данные",
+}
+
+
+def _friendly_error_message(kind: ErrorKind) -> str:
+    return _FRIENDLY_ERROR_MESSAGES.get(kind, "Не удалось загрузить данные")
 
 _K = TypeVar("_K")
 _R = TypeVar("_R")
@@ -159,10 +173,13 @@ class MusicAggregator:
                 )
             except TimeoutError:
                 log.warning("Timed out during %s for service %s", action_label, srv.value)
-                return error_result(srv, ErrorKind.TIMEOUT, "Сервис не ответил вовремя")
+                return error_result(srv, ErrorKind.TIMEOUT, _friendly_error_message(ErrorKind.TIMEOUT))
+            except AdapterError as e:
+                log.warning("%s failed for service %s (%s): %s", action_label, srv.value, e.kind.value, e)
+                return error_result(srv, e.kind, _friendly_error_message(e.kind))
             except Exception as e:  # noqa: BLE001
                 log.warning("%s failed for service %s: %s", action_label, srv.value, e)
-                return error_result(srv, ErrorKind.UNAVAILABLE, str(e))
+                return error_result(srv, ErrorKind.UNAVAILABLE, _friendly_error_message(ErrorKind.UNAVAILABLE))
 
         return list(await asyncio.gather(*(_run_one(item) for item in items), return_exceptions=False))
 

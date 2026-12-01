@@ -281,9 +281,13 @@ def test_get_user_favorites_without_account_id(adapter, vk):
     vk.get_songs_by_userid.assert_not_called()
 
 
-def test_get_user_favorites_swallows_errors(adapter, vk):
-    vk.get_songs_by_userid.side_effect = RuntimeError("boom")
-    assert adapter.get_user_favorites(account_id="222") == []
+def test_get_user_favorites_raises_adapter_error(adapter, vk):
+    from vkpymusic.vk_api import VkApiException
+
+    vk.get_songs_by_userid.side_effect = VkApiException(5, "invalid token", {})
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_user_favorites(account_id="222")
+    assert exc.value.kind is ErrorKind.AUTH_FAILED
 
 
 def test_get_user_playlists(adapter, vk):
@@ -292,6 +296,15 @@ def test_get_user_playlists(adapter, vk):
     assert len(result) == 1
     vk.get_playlists_by_userid.assert_called_once_with(222, count=50)
     assert adapter.get_user_playlists(account_id=None) == []
+
+
+def test_get_user_playlists_raises_adapter_error(adapter, vk):
+    from requests import RequestException
+
+    vk.get_playlists_by_userid.side_effect = RequestException("network error")
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_user_playlists(account_id="222")
+    assert exc.value.kind is ErrorKind.UNAVAILABLE
 
 
 # ---------- лайки ----------

@@ -85,6 +85,16 @@ export type MusicSearchResponse = {
     errors: ServiceError[]
 }
 
+export type MyPlaylistsResponse = {
+    items: PlaylistRead[]
+    errors: ServiceError[]
+}
+
+export type MyFavoritesResponse = {
+    items: TrackRead[]
+    errors: ServiceError[]
+}
+
 export type ServiceItem = {
     code: string
     name: string

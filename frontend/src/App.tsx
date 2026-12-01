@@ -94,7 +94,7 @@ function App() {
     }, [isSheetOpening]);
     const [files, setFiles] = useState<UserFile[]>([]);
     const [servicesReady, setServicesReady] = useState(false);
-    const { playlists, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave } = usePlaylists(user, services, files, servicesReady);
+    const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave } = usePlaylists(user, services, files, servicesReady);
 
     const activeWaveSeed = player.isEndless ? waveSeed : isWaveResumed ? undefined : waveSeed;
 
@@ -391,6 +391,7 @@ function App() {
                       onSearch={setSearchQuery}
                       onServicesChange={setServices}
                       playlists={playlists}
+                      playlistErrors={serviceErrors}
                       isLoadingPlaylists={isLoadingPlaylists}
                       openPlaylistId={openPlaylistId}
                       currentTrackId={player.currentTrack ? currentTrack.id : null}
