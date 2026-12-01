@@ -59,6 +59,6 @@ def setup_and_teardown_db():
 
 
 @pytest.fixture
-def client() -> Generator[TestClient, None, None]:
+def client() -> Generator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
