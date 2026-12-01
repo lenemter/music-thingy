@@ -32,32 +32,6 @@ export type LibraryPlaylist = {
     hidden?: boolean
 }
 
-const PLAYLISTS_CACHE = "signal-service-playlists";
-
-function readCache<T>(name: string, email: string | undefined): T[] {
-    if (!email) {
-        return [];
-    }
-    try {
-        const value = JSON.parse(localStorage.getItem(name + ":" + email) ?? "[]");
-        return Array.isArray(value) ? value : [];
-    } catch {
-        return [];
-    }
-}
-
-function writeCache(name: string, email: string, value: unknown[]) {
-    try {
-        localStorage.setItem(name + ":" + email, JSON.stringify(value));
-    } catch {
-        return;
-    }
-}
-
-function mergeWithCache<T extends { service: ServiceId }>(fresh: T[], cached: T[], online: string[]) {
-    return [...fresh, ...cached.filter((item) => !online.includes(item.service))];
-}
-
 function resolveTracks(tracks: Track[], files: UserFile[], offline: string[]) {
     const likedKeys = new Set(getLikedTracks().map(getTrackKey));
     const result: Track[] = [];
@@ -108,7 +82,7 @@ function sumDuration(tracks: Track[]) {
 export function usePlaylists(user: User | null, services: Service[], files: UserFile[], servicesReady: boolean) {
     const email = user?.email;
     const [version, setVersion] = useState(0);
-    const [servicePlaylists, setServicePlaylists] = useState<PlaylistRead[]>(() => readCache(PLAYLISTS_CACHE, email));
+    const [servicePlaylists, setServicePlaylists] = useState<PlaylistRead[]>([]);
     const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const online = services.filter((service) => service.online).map((service) => service.id);
@@ -131,7 +105,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     }, []);
 
     useEffect(() => {
-        setServicePlaylists(readCache(PLAYLISTS_CACHE, email));
+        setServicePlaylists([]);
         setVersion((value) => value + 1);
     }, [email]);
 
@@ -143,13 +117,13 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     useEffect(() => {
         if (!email || onlineKey === "") {
+            setServicePlaylists([]);
             setServiceErrors([]);
             setIsLoading(false);
             return;
         }
 
         let isCancelled = false;
-        const onlineIds = onlineKey.split(",");
         setIsLoading(true);
 
         Promise.allSettled([fetchMyPlaylists()]).then(([playlistsResult]) => {
@@ -158,12 +132,10 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             }
             if (playlistsResult.status === "fulfilled") {
                 const { items, errors } = playlistsResult.value;
-                const merged = mergeWithCache(items, readCache<PlaylistRead>(PLAYLISTS_CACHE, email), onlineIds)
-                    .map((item) => ({ ...item, tracks: null }));
-                writeCache(PLAYLISTS_CACHE, email, merged);
-                setServicePlaylists(merged);
+                setServicePlaylists(items.map((item) => ({ ...item, tracks: null })));
                 setServiceErrors(errors ?? []);
             } else {
+                setServicePlaylists([]);
                 setServiceErrors([]);
             }
             setIsLoading(false);
