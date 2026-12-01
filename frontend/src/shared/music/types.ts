@@ -66,6 +66,7 @@ export type PlaylistRead = {
     owner_name: string | null
     tracks_count: number | null
     external_url: string | null
+    hidden?: boolean
     tracks: TrackRead[] | null
 }
 

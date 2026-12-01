@@ -52,12 +52,15 @@ function PlaylistView(props: PlaylistViewProps) {
     const [likedShown, setLikedShown] = useState<Track[]>(playlist.tracks ?? []);
     const [likedSource, setLikedSource] = useState(playlist.tracks);
 
+    const service = playlist.kind === "service" ? playlist.service : undefined;
+    const serviceId = playlist.kind === "service" ? playlist.serviceId : undefined;
+
     useEffect(() => {
-        if (!needsLoading || !playlist.service || !playlist.serviceId) {
+        if (!needsLoading || !service || !serviceId) {
             return;
         }
         let isCancelled = false;
-        fetchServicePlaylist(playlist.service, playlist.serviceId)
+        fetchServicePlaylist(service, serviceId)
             .then((data) => {
                 if (!isCancelled) {
                     setLoadedTracks((data.tracks ?? []).map(trackFromRead));
@@ -76,7 +79,7 @@ function PlaylistView(props: PlaylistViewProps) {
         return () => {
             isCancelled = true;
         };
-    }, [needsLoading, playlist.service, playlist.serviceId]);
+    }, [needsLoading, service, serviceId]);
 
     if (playlist.kind === "liked" && playlist.tracks !== likedSource) {
         setLikedSource(playlist.tracks);
@@ -95,7 +98,7 @@ function PlaylistView(props: PlaylistViewProps) {
         meta.push(unavailableCount + " недоступно");
     }
 
-    const serviceName = playlist.service ? getServiceName(playlist.service) : "";
+    const serviceName = service ? getServiceName(service) : "";
 
     return (
         <section className="section library">
@@ -106,7 +109,7 @@ function PlaylistView(props: PlaylistViewProps) {
                     <PlaylistCover key={playlist.id} playlist={playlist} size="card"/>
                 </div>
                 <div className="playlist-hero-info">
-                    <span className="label">{playlist.kind === "service" && playlist.service ? "ПЛЕЙЛИСТ · " + serviceName.toUpperCase() : kindLabels[playlist.kind]}</span>
+                    <span className="label">{playlist.kind === "service" ? "ПЛЕЙЛИСТ · " + serviceName.toUpperCase() : kindLabels[playlist.kind]}</span>
                     <h1 className="library-title">{playlist.name}</h1>
                     <span className="mono">{playlist.unavailable ? playlist.subtitle : meta.join(" · ")}</span>
                     <div className="playlist-actions">

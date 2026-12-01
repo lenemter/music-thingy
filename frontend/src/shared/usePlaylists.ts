@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { fetchMyPlaylists } from "./api.ts";
+import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
 import { syncLikes } from "./likesSync.ts";
 import { clearLikedCache, getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
 import { getUserPlaylists, subscribePlaylists } from "./playlists.ts";
 import { getHistory, getPlaylistPlays, subscribeHistory } from "./history.ts";
-import { getHiddenPlaylists, subscribeHiddenPlaylists } from "./hiddenPlaylists.ts";
 import { seededShuffle } from "./waveStream.ts";
 import { trackFromFile } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
@@ -15,9 +14,8 @@ import type { Service, Track, User, UserFile } from "./types.ts";
 
 export const LIKED_PLAYLIST_ID = "liked";
 
-export type LibraryPlaylist = {
+type LibraryPlaylistBase = {
     id: string
-    kind: "liked" | "user" | "service"
     name: string
     subtitle: string
     tracks: Track[] | null
@@ -25,12 +23,15 @@ export type LibraryPlaylist = {
     duration: number
     cover?: string
     covers: string[]
-    service?: ServiceId
-    serviceId?: string
     externalUrl?: string
     unavailable?: string
     hidden?: boolean
 }
+
+export type LibraryPlaylist = LibraryPlaylistBase & (
+    | { kind: "liked" | "user" }
+    | { kind: "service"; service: ServiceId; serviceId: string }
+)
 
 function resolveTracks(tracks: Track[], files: UserFile[], offline: string[]) {
     const likedKeys = new Set(getLikedTracks().map(getTrackKey));
@@ -95,9 +96,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         const stopLikes = subscribeLikes(update);
         const stopPlaylists = subscribePlaylists(update);
         const stopHistory = subscribeHistory(update);
-        const stopHidden = subscribeHiddenPlaylists(update);
         return () => {
-            stopHidden();
             stopLikes();
             stopPlaylists();
             stopHistory();
@@ -177,7 +176,6 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             });
         }
 
-        const hiddenIds = getHiddenPlaylists();
         for (const playlist of servicePlaylists) {
             const serviceName = getServiceName(playlist.service);
             const isOnline = !offline.includes(playlist.service);
@@ -198,7 +196,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
                 serviceId: playlist.service_id,
                 externalUrl: playlist.external_url ?? undefined,
                 unavailable: isOnline ? undefined : serviceName,
-                hidden: hiddenIds.includes("service:" + playlist.service + ":" + playlist.service_id),
+                hidden: Boolean(playlist.hidden),
             });
         }
 
@@ -224,7 +222,30 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     const wave = useMemo(() => buildWave(playlists, recentTracks, getHistory()), [playlists, recentTracks]);
 
-    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave };
+    async function togglePlaylistHidden(service: ServiceId, serviceId: string, hidden: boolean) {
+        const update = (value: boolean) => {
+            setServicePlaylists((prev) =>
+                prev.map((item) =>
+                    item.service === service && item.service_id === serviceId
+                        ? { ...item, hidden: value }
+                        : item,
+                ),
+            );
+        };
+        update(hidden);
+        try {
+            if (hidden) {
+                await hideServicePlaylist(service, serviceId);
+            } else {
+                await unhideServicePlaylist(service, serviceId);
+            }
+        } catch (err) {
+            update(!hidden);
+            throw err;
+        }
+    }
+
+    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave, togglePlaylistHidden };
 }
 
 const RECENT_COUNT = 10;

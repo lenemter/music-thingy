@@ -632,4 +632,50 @@ def test_me_playlists_and_favorites_parallel_with_timeout_and_errors(client: Tes
         }
 
 
+def test_hide_and_unhide_service_playlist(client: TestClient):
+    email = "hidden_pls_user@example.com"
+    password = "SecurePassword123!"
+    client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "HideUser"})
+    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    mock_ym_client = MagicMock()
+    mock_ym_client.me.account.full_name = "Hide User"
+    mock_ym_client.me.account.login = "hide_login"
+    mock_ym_client.me.account.uid = 777
+
+    with patch("yandex_music.Client") as mock_client_cls:
+        mock_client_cls.return_value.init.return_value = mock_ym_client
+        assert client.post("/api/services/yandex/connect", json={"token": "t"}, headers=headers).status_code == 200
+
+    pls = [
+        PlaylistDTO(service=Service.YANDEX, service_id="p1", title="Visible List"),
+        PlaylistDTO(service=Service.YANDEX, service_id="p2", title="Hidden List"),
+    ]
+
+    # Hide p2 (idempotent)
+    assert client.post("/api/music/playlists/yandex/p2/hide", headers=headers).status_code == 204
+    assert client.post("/api/music/playlists/yandex/p2/hide", headers=headers).status_code == 204
+
+    with patch("app.api.music.aggregator.get_user_playlists", new_callable=AsyncMock, return_value=pls):
+        resp = client.get("/api/music/me/playlists", headers=headers)
+    assert resp.status_code == 200
+    by_id = {item["service_id"]: item["hidden"] for item in resp.json()["items"]}
+    assert by_id == {"p1": False, "p2": True}
+
+    # Unhide p2 (idempotent)
+    assert client.delete("/api/music/playlists/yandex/p2/hide", headers=headers).status_code == 204
+    assert client.delete("/api/music/playlists/yandex/p2/hide", headers=headers).status_code == 204
+
+    with patch("app.api.music.aggregator.get_user_playlists", new_callable=AsyncMock, return_value=pls):
+        resp = client.get("/api/music/me/playlists", headers=headers)
+    assert resp.status_code == 200
+    by_id = {item["service_id"]: item["hidden"] for item in resp.json()["items"]}
+    assert by_id == {"p1": False, "p2": False}
+
+    # Unknown service returns 400
+    assert client.post("/api/music/playlists/unknown/p1/hide", headers=headers).status_code == 400
+
+
+
 

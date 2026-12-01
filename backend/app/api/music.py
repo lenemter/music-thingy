@@ -18,6 +18,7 @@ from app.core.streaming import (
 )
 from app.database import get_db
 from app.models.like import UserLike
+from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.upload import UserUpload
 from app.models.user import User
@@ -56,6 +57,17 @@ async def _get_user_liked_keys(db: AsyncSession, user_id: int | None) -> set[tup
     if not user_id:
         return set()
     stmt = select(UserLike.service, UserLike.service_id).where(UserLike.user_id == user_id)
+    res = await db.exec(stmt)
+    return {(s.lower(), sid) for s, sid in res.all()}
+
+
+async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
+    """Return set of (service_lowercase, service_id) hidden by user in local database."""
+    if not user_id:
+        return set()
+    stmt = select(HiddenServicePlaylist.service, HiddenServicePlaylist.service_id).where(
+        HiddenServicePlaylist.user_id == user_id
+    )
     res = await db.exec(stmt)
     return {(s.lower(), sid) for s, sid in res.all()}
 
@@ -284,8 +296,15 @@ async def get_my_playlists(
     accounts = res.all()
 
     pls, errors = await aggregator.get_all_user_playlists(accounts)
+    hidden_keys = await _get_hidden_playlist_keys(db, current_user.id)
     return MyPlaylistsResponse(
-        items=[PlaylistRead(**p.to_frontend_dict()) for p in pls],
+        items=[
+            PlaylistRead(
+                **p.to_frontend_dict(),
+                hidden=(p.service.value.lower(), p.service_id) in hidden_keys,
+            )
+            for p in pls
+        ],
         errors=[
             ServiceErrorRead(
                 service=err.service.value,
@@ -788,3 +807,60 @@ async def get_playlist(
             if (tr.get("service", "").lower(), str(tr.get("service_id", ""))) in liked_keys:
                 tr["liked"] = True
     return PlaylistRead(**p_dict)
+
+
+@router.post("/playlists/{service}/{service_id}/hide", status_code=status.HTTP_204_NO_CONTENT)
+async def hide_service_playlist(
+    service: str,
+    service_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    """Hide an external service playlist from the user's visible library."""
+    srv = service.lower()
+    if srv not in CODE_TO_SERVICE_MAP:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown service: {service}",
+        )
+    if current_user.id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+    stmt = select(HiddenServicePlaylist).where(
+        HiddenServicePlaylist.user_id == current_user.id,
+        HiddenServicePlaylist.service == srv,
+        HiddenServicePlaylist.service_id == service_id,
+    )
+    res = await db.exec(stmt)
+    if not res.first():
+        db.add(HiddenServicePlaylist(user_id=current_user.id, service=srv, service_id=service_id))
+        await db.commit()
+
+
+@router.delete("/playlists/{service}/{service_id}/hide", status_code=status.HTTP_204_NO_CONTENT)
+async def unhide_service_playlist(
+    service: str,
+    service_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    """Unhide a previously hidden external service playlist."""
+    srv = service.lower()
+    if srv not in CODE_TO_SERVICE_MAP:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown service: {service}",
+        )
+    if current_user.id is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
+
+    stmt = select(HiddenServicePlaylist).where(
+        HiddenServicePlaylist.user_id == current_user.id,
+        HiddenServicePlaylist.service == srv,
+        HiddenServicePlaylist.service_id == service_id,
+    )
+    res = await db.exec(stmt)
+    existing = res.first()
+    if existing:
+        await db.delete(existing)
+        await db.commit()

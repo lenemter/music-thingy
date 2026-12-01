@@ -82,6 +82,7 @@ class PlaylistRead(BaseModel):
     owner_name: str | None = None
     tracks_count: int | None = None
     external_url: str | None = None
+    hidden: bool = False
     tracks: list[TrackRead] | None = None
 
 
