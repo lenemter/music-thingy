@@ -39,9 +39,9 @@ def test_trims_crud_validation_and_isolation(client: TestClient):
     assert client.put("/api/trims/yandex/10:20", json={"start": 0, "end": "Infinity"}, headers=headers_a).status_code == 422
     assert client.put("/api/trims/yandex/10:20", json={"start": 0, "end": "-Infinity"}, headers=headers_a).status_code == 422
     assert client.put("/api/trims/yandex/10:20", json={"start": "NaN", "end": 10}, headers=headers_a).status_code == 422
-    assert client.put("/api/trims/%20%20/10", json={"start": 0, "end": 10}, headers=headers_a).status_code == 400
-    assert client.put("/api/trims/vk/%20%20", json={"start": 0, "end": 10}, headers=headers_a).status_code == 400
-    assert client.delete("/api/trims/%20%20/10", headers=headers_a).status_code == 400
+    assert client.put("/api/trims/%20%20/10", json={"start": 0, "end": 10}, headers=headers_a).status_code == 422
+    assert client.put("/api/trims/vk/%20%20", json={"start": 0, "end": 10}, headers=headers_a).status_code == 422
+    assert client.delete("/api/trims/%20%20/10", headers=headers_a).status_code == 422
     assert client.put(f"/api/trims/{'a' * 51}/10", json={"start": 0, "end": 10}, headers=headers_a).status_code == 422
     assert client.put(f"/api/trims/vk/{'b' * 256}", json={"start": 0, "end": 10}, headers=headers_a).status_code == 422
     assert client.put("/api/trims/unknown/10", json={"start": 0, "end": 10}, headers=headers_a).status_code == 422
