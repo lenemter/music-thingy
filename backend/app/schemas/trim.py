@@ -6,8 +6,8 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class TrackTrimRequest(BaseModel):
-    start: float = Field(..., ge=0)
-    end: float = Field(..., gt=0)
+    start: float = Field(..., ge=0, allow_inf_nan=False)
+    end: float = Field(..., gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_range(self) -> TrackTrimRequest:

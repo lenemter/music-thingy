@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -15,6 +16,9 @@ from app.schemas.trim import TrackTrimRead, TrackTrimRequest
 
 router = APIRouter(prefix="/api/trims", tags=["trims"])
 
+MAX_SERVICE_LENGTH = 50
+MAX_SERVICE_ID_LENGTH = 255
+
 
 def _normalize_track_ref(service: str, service_id: str) -> tuple[str, str]:
     srv = service.strip().lower()
@@ -23,6 +27,11 @@ def _normalize_track_ref(service: str, service_id: str) -> tuple[str, str]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Не указан сервис или идентификатор трека",
+        )
+    if len(srv) > MAX_SERVICE_LENGTH or len(sid) > MAX_SERVICE_ID_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Слишком длинный идентификатор сервиса или трека",
         )
     return srv, sid
 
@@ -36,6 +45,22 @@ def _serialize_trim(row: UserTrackTrim) -> TrackTrimRead:
         end=row.end_seconds,
         updated_at=row.updated_at,
     )
+
+
+async def _update_existing_trim(
+    db: AsyncSession,
+    existing: UserTrackTrim,
+    start: float,
+    end: float,
+    updated_at: datetime,
+) -> TrackTrimRead:
+    existing.start_seconds = start
+    existing.end_seconds = end
+    existing.updated_at = updated_at
+    db.add(existing)
+    await db.commit()
+    await db.refresh(existing)
+    return _serialize_trim(existing)
 
 
 @router.get("", response_model=list[TrackTrimRead])
@@ -74,13 +99,7 @@ async def upsert_trim(
     )
     existing = (await db.exec(stmt)).first()
     if existing:
-        existing.start_seconds = req.start
-        existing.end_seconds = req.end
-        existing.updated_at = now
-        db.add(existing)
-        await db.commit()
-        await db.refresh(existing)
-        return _serialize_trim(existing)
+        return await _update_existing_trim(db, existing, req.start, req.end, now)
 
     entry = UserTrackTrim(
         user_id=current_user.id,
@@ -91,9 +110,16 @@ async def upsert_trim(
         updated_at=now,
     )
     db.add(entry)
-    await db.commit()
-    await db.refresh(entry)
-    return _serialize_trim(entry)
+    try:
+        await db.commit()
+        await db.refresh(entry)
+        return _serialize_trim(entry)
+    except IntegrityError:
+        await db.rollback()
+        existing = (await db.exec(stmt)).first()
+        if not existing:
+            raise
+        return await _update_existing_trim(db, existing, req.start, req.end, now)
 
 
 @router.delete("/{service}/{service_id}", status_code=status.HTTP_204_NO_CONTENT)

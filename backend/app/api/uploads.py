@@ -22,6 +22,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse, Response
+from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -38,9 +39,11 @@ from app.core.streaming import (
     verify_stream_signature,
 )
 from app.database import get_db
+from app.models.trim import UserTrackTrim
 from app.models.upload import UserUpload
 from app.models.user import User
 from app.schemas.upload import TrackEditRequest, UserFileRead
+from services.music.dto import Service
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +452,13 @@ async def delete_upload(
             except OSError:
                 pass
 
+    await db.exec(
+        delete(UserTrackTrim).where(
+            UserTrackTrim.user_id == current_user.id,  # type: ignore[arg-type]
+            UserTrackTrim.service == Service.LOCAL.value,  # type: ignore[arg-type]
+            UserTrackTrim.service_id == str(upload_id),  # type: ignore[arg-type]
+        )
+    )
     await db.delete(upload)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
