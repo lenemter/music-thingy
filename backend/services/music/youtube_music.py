@@ -436,3 +436,58 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
             except Exception as e:  # noqa: BLE001
                 log.warning("Failed to sync YouTube like: %s", e)
                 return False
+
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        if not service_id or limit <= 0:
+            return []
+        try:
+            with _translate_errors():
+                watch = self._yt.get_watch_playlist(
+                    videoId=service_id,
+                    limit=min(limit + 1, 50),
+                    radio=True,
+                )
+        except AdapterError as e:
+            log.warning("YouTube Music get_watch_playlist failed for %s: %s", service_id, e)
+            return []
+        raw_tracks = (watch or {}).get("tracks") or []
+        out: list[TrackDTO] = []
+        for item in raw_tracks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("videoId") == service_id:
+                continue
+            if (t_dto := _to_track(item)) is not None:
+                out.append(t_dto)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        if limit <= 0:
+            return []
+        try:
+            with _translate_errors():
+                shelves = self._yt.get_home(limit=4) or []
+        except AdapterError as e:
+            log.warning("YouTube Music get_home failed: %s", e)
+            return []
+        out: list[TrackDTO] = []
+        for shelf in shelves:
+            if not isinstance(shelf, dict):
+                continue
+            for item in shelf.get("contents") or []:
+                if not isinstance(item, dict) or not item.get("videoId"):
+                    continue
+                if (t_dto := _to_track(item)) is not None:
+                    out.append(t_dto)
+                    if len(out) >= limit:
+                        return out
+        return out

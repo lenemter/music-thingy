@@ -392,3 +392,42 @@ class YandexMusicAdapter(BaseMusicAdapter):
             except Exception as e:  # noqa: BLE001
                 log.warning("Failed to sync Yandex like: %s", e)
                 return False
+
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        actual_id = service_id.split(":")[0]
+        if not actual_id or limit <= 0:
+            return []
+        try:
+            with _translate_errors():
+                res = self._client.tracks_similar(actual_id)
+        except AdapterError as e:
+            log.warning("Yandex tracks_similar failed for %s: %s", service_id, e)
+            return []
+        raw_tracks = getattr(res, "similar_tracks", None) or []
+        return [t_dto for t in raw_tracks if (t_dto := _to_track(t)) is not None][:limit]
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        if limit <= 0 or not getattr(self._client, "token", None):
+            return []
+        try:
+            with _translate_errors():
+                station = self._client.rotor_station_tracks("user:onyourwave")
+        except AdapterError as e:
+            log.warning("Yandex rotor_station_tracks failed: %s", e)
+            return []
+        sequence = getattr(station, "sequence", None) or []
+        out: list[TrackDTO] = []
+        for item in sequence:
+            raw_track = getattr(item, "track", None)
+            if (t_dto := _to_track(raw_track)) is not None:
+                out.append(t_dto)
+                if len(out) >= limit:
+                    break
+        return out

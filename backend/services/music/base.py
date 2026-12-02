@@ -79,6 +79,21 @@ class BaseMusicAdapter(ABC):
         """Like or unlike a track in this service. Returns True if succeeded."""
         return False
 
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        """Fetch tracks similar to the given track ID in this service."""
+        return []
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        """Fetch personalized recommendations/wave tracks for the authenticated user."""
+        return []
+
     def close(self) -> None: ...
     def __enter__(self) -> Self: return self
     def __exit__(self, *exc) -> None: self.close()
