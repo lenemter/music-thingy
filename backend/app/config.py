@@ -4,7 +4,7 @@ from typing import Self
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-_DEFAULT_SECRET_KEY = "dev-secret-key-change-in-prod-music-thingy-secret-token"
+_DEFAULT_SECRET_KEY = "dev-secret-key-change-in-prod-signal-secret-token"
 
 
 class Settings(BaseSettings):
@@ -14,7 +14,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    PROJECT_NAME: str = "Music Thingy API"
+    PROJECT_NAME: str = "Signal API"
     VERSION: str = "0.1.0"
     DEBUG: bool = True
 
