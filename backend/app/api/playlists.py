@@ -10,28 +10,19 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import get_current_active_user
-from app.api.music import (
-    _get_source_code,
-    _get_user_liked_keys,
-    _yandex_proxy_url,
-    get_user_adapter,
-)
-from app.core.streaming import create_stream_signature
+from app.core.tracks import build_tracks_from_records, resolve_track_snapshot
 from app.database import get_db
 from app.models.history import UserPlaylistHistory
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
-from app.models.upload import UserUpload
 from app.models.user import User
 from app.schemas.common import ServiceId, ServiceName
-from app.schemas.music import PlaybackInfo, TrackRead
+from app.schemas.music import TrackRead
 from app.schemas.playlist import (
     PlaylistCreateRequest,
     PlaylistUpdateRequest,
     TrackRef,
     UserPlaylistRead,
 )
-from services.music.aggregator import aggregator
-from services.music.dto import Service
 
 logger = logging.getLogger(__name__)
 
@@ -135,41 +126,6 @@ async def _build_playlist_read(
     return _serialize_playlist(playlist, tracks)
 
 
-async def _resolve_track_snapshot(
-    db: AsyncSession,
-    user: User,
-    ref: TrackRef,
-) -> tuple[Service, str, str, str, str | None, int]:
-    srv = ref.service
-    sid = ref.service_id
-
-    title = ref.title.strip() if ref.title and ref.title.strip() else None
-    artist = ref.artist.strip() if ref.artist and ref.artist.strip() else None
-    cover = ref.cover.strip() if ref.cover and ref.cover.strip() else None
-    duration = ref.duration if ref.duration is not None else 0
-
-    if not title or not artist or not cover or not duration:
-        try:
-            user_adapter = await get_user_adapter(db, user, srv)
-            t_dto = await aggregator.get_track(srv, sid, adapter=user_adapter)
-            if t_dto:
-                title = title or t_dto.title
-                artist = artist or t_dto.artist_display
-                cover = cover or (str(t_dto.artwork_url) if t_dto.artwork_url else None)
-                duration = duration or t_dto.duration_seconds
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Could not fetch metadata for playlist track %s:%s: %s", srv, sid, e)
-
-    return (
-        srv,
-        sid,
-        title or f"Track {sid}",
-        artist or "Неизвестный исполнитель",
-        cover,
-        duration,
-    )
-
-
 @router.get("", response_model=list[UserPlaylistRead])
 async def list_playlists(
     current_user: Annotated[User, Depends(get_current_active_user)],
@@ -224,7 +180,7 @@ async def create_playlist(
     seen_keys: set[tuple[str, str]] = set()
     position = 0
     for ref in req.tracks:
-        srv, sid, title, artist, cover, duration = await _resolve_track_snapshot(db, current_user, ref)
+        srv, sid, title, artist, cover, duration = await resolve_track_snapshot(db, current_user, ref)
         key = (srv, sid)
         if key in seen_keys:
             continue
@@ -318,76 +274,7 @@ async def get_playlist_tracks(
     )
     res = await db.exec(stmt)
     rows = list(res.all())
-    if not rows:
-        return []
-
-    liked_keys = await _get_user_liked_keys(db, current_user.id)
-
-    local_ids = [int(r.service_id) for r in rows if r.service == Service.LOCAL.value and r.service_id.isdigit()]
-    local_uploads: dict[int, UserUpload] = {}
-    if local_ids:
-        up_res = await db.exec(
-            select(UserUpload).where(
-                UserUpload.user_id == current_user.id,
-                col(UserUpload.id).in_(local_ids),
-            )
-        )
-        local_uploads = {u.id: u for u in up_res.all() if u.id is not None}
-
-    tracks_out: list[TrackRead] = []
-    for row in rows:
-        srv = row.service
-        key = f"{srv}:{row.service_id}"
-        numeric_id = abs(hash(key)) % 10_000_000 + 1
-        source_code = _get_source_code(srv)
-        is_liked = (srv, row.service_id) in liked_keys
-
-        stream_url: str | None = None
-        cover = row.cover or ""
-        title = row.title
-        artist = row.artist
-        duration = row.duration
-
-        if srv == Service.LOCAL.value and row.service_id.isdigit():
-            upload = local_uploads.get(int(row.service_id))
-            if upload and upload.id is not None:
-                sig = create_stream_signature(upload.id, upload.user_id)
-                stream_url = f"/api/uploads/{upload.id}/stream?sig={sig}"
-                cover = upload.cover_template or (f"/api/uploads/{upload.id}/cover" if upload.cover_file else cover)
-                title = upload.title
-                artist = upload.artist
-                duration = upload.duration_seconds
-        elif srv == Service.YANDEX.value:
-            stream_url = _yandex_proxy_url(srv, row.service_id, current_user.id)
-
-        tracks_out.append(
-            TrackRead(
-                id=numeric_id,
-                track_key=key,
-                service=srv,
-                service_id=row.service_id,
-                title=title,
-                artist=artist,
-                artists=[artist] if artist else [],
-                cover=cover,
-                artwork_url=cover or None,
-                duration=duration,
-                duration_ms=duration * 1000,
-                sources=[source_code],
-                source=source_code,
-                is_playable=True,
-                liked=is_liked,
-                direct_audio_url=stream_url,
-                stream_url=stream_url,
-                playback=PlaybackInfo(
-                    kind="direct_url",
-                    ref=stream_url,
-                    direct_audio_url=stream_url,
-                ) if stream_url else None,
-            )
-        )
-
-    return tracks_out
+    return await build_tracks_from_records(db, current_user.id, rows)
 
 
 @router.post("/{playlist_id}/tracks", response_model=UserPlaylistRead)
@@ -410,7 +297,7 @@ async def add_track_to_playlist(
     if existing_res.first():
         return await _build_playlist_read(db, playlist)
 
-    _, _, title, artist, cover, duration = await _resolve_track_snapshot(db, current_user, ref)
+    _, _, title, artist, cover, duration = await resolve_track_snapshot(db, current_user, ref)
 
     max_pos_stmt = select(func.max(UserPlaylistTrack.position)).where(
         UserPlaylistTrack.playlist_id == playlist_id
