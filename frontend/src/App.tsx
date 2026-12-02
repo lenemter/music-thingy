@@ -16,6 +16,7 @@ import { usePlayer } from "./shared/player/usePlayer.ts";
 import LibraryPage from "./pages/LibraryPage.tsx";
 import { fetchUploads } from "./shared/library.ts";
 import { trackFromFile } from "./shared/music/convert.ts";
+import { dropTrim } from "./shared/player/trims.ts";
 import { usePlaylists } from "./shared/usePlaylists.ts";
 import { homeRoute, parseHash, routeToHash } from "./shared/route.ts";
 import type { Route } from "./shared/route.ts";
@@ -298,6 +299,7 @@ function App() {
     }
 
     function handleFileDeleted(file: UserFile) {
+        dropTrim("local", String(file.id));
         if (currentTrack.service === "local" && currentTrack.serviceId === String(file.id)) {
             player.stop();
         }

@@ -86,18 +86,21 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         document.addEventListener("pointerup", () => setTrimHold(false), { once: true });
     }
 
-    function closeTrim() {
-        if (!trimDraft || isTrimClosing) {
-            return;
-        }
+    function beginTrimClose() {
         trimOpRef.current += 1;
-        setIsSavingTrim(false);
         setIsTrimClosing(true);
         animateFill();
         closeTimer.current = setTimeout(() => {
             setTrimDraft(null);
             setIsTrimClosing(false);
         }, 180);
+    }
+
+    function closeTrim() {
+        if (!trimDraft || isTrimClosing || isSavingTrim) {
+            return;
+        }
+        beginTrimClose();
     }
     const canTrim = Boolean(track.service && track.serviceId);
     const [savedTrim, setSavedTrim] = useState(() => getTrim(track));
@@ -173,6 +176,9 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         : (pieceLength > 0 ? pieceTime / pieceLength : 0);
 
     function openTrim() {
+        if (isSavingTrim) {
+            return;
+        }
         if (!canTrim) {
             showToast("Демо-трек нельзя обрезать");
             return;
@@ -206,7 +212,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
     }
 
     async function confirmTrim() {
-        if (!trimDraft || isSavingTrim) {
+        if (!trimDraft || isSavingTrim || isTrimClosing) {
             return;
         }
         const op = trimOpRef.current;
@@ -221,14 +227,12 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
             if (!isWhole) {
                 showToast("Трек обрезан: " + formatTime(Math.floor(start)) + " — " + formatTime(Math.floor(end)));
             }
-            closeTrim();
+            setIsSavingTrim(false);
+            beginTrimClose();
         } catch (err) {
             if (trimOpRef.current === op) {
-                showToast(err instanceof Error ? err.message : "Не удалось сохранить обрезку");
-            }
-        } finally {
-            if (trimOpRef.current === op) {
                 setIsSavingTrim(false);
+                showToast(err instanceof Error ? err.message : "Не удалось сохранить обрезку");
             }
         }
     }
@@ -330,6 +334,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                         max={player.duration}
                         step={0.1}
                         value={trimDraft.start}
+                        disabled={isSavingTrim || isTrimClosing}
                         aria-label="Начало обрезки"
                         onPointerDown={holdWhileDragging}
                         onChange={(event) => changeTrimStart(Number(event.target.value))}
@@ -341,6 +346,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                         max={player.duration}
                         step={0.1}
                         value={trimDraft.end}
+                        disabled={isSavingTrim || isTrimClosing}
                         aria-label="Конец обрезки"
                         onPointerDown={holdWhileDragging}
                         onChange={(event) => changeTrimEnd(Number(event.target.value))}
@@ -371,10 +377,10 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
             <span className="progress-time">{formatTime(Math.floor(isEditingTrim && trimDraft ? trimDraft.end : pieceLength))}</span>
             {trimDraft && (
                 <div className={isTrimClosing ? "trim-actions closing" : "trim-actions"}>
-                    <button className="trim-button" title="Отменить" aria-label="Отменить обрезку" onClick={closeTrim}>
+                    <button className="trim-button" title="Отменить" aria-label="Отменить обрезку" disabled={isSavingTrim || isTrimClosing} onClick={closeTrim}>
                         <CloseIcon width={16} height={16}/>
                     </button>
-                    <button className="trim-button confirm" title="Сохранить обрезку" aria-label="Сохранить обрезку" disabled={isSavingTrim} onClick={confirmTrim}>
+                    <button className="trim-button confirm" title="Сохранить обрезку" aria-label="Сохранить обрезку" disabled={isSavingTrim || isTrimClosing} onClick={confirmTrim}>
                         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M5 12.5l4.5 4.5L19 7.5"/>
                         </svg>
@@ -462,7 +468,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                 {controls}
 
                 <div className="player-sheet-actions">
-                    <button className={trimToggleClass} aria-pressed={trimDraft !== null} disabled={!canTrim} title={!canTrim ? "Демо-трек нельзя обрезать" : undefined} onClick={toggleTrim}>
+                    <button className={trimToggleClass} aria-pressed={trimDraft !== null} disabled={!canTrim || isSavingTrim || isTrimClosing} title={!canTrim ? "Демо-трек нельзя обрезать" : undefined} onClick={toggleTrim}>
                         <EditorIcon width={20} height={20}/>
                         Обрезать
                     </button>
@@ -525,7 +531,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                     className={"icon-button " + trimToggleClass}
                     title={!canTrim ? "Демо-трек нельзя обрезать" : trimDraft ? "Отменить редактирование" : "Обрезать трек"}
                     aria-pressed={trimDraft !== null}
-                    disabled={!canTrim}
+                    disabled={!canTrim || isSavingTrim || isTrimClosing}
                     onClick={toggleTrim}
                 >
                     <EditorIcon/>

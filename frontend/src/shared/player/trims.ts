@@ -12,6 +12,7 @@ export const MIN_TRIM_LENGTH = 3;
 
 const store = createSyncedStore<Record<string, Trim>>(() => ({}));
 const queued = new Map<string, Promise<void>>();
+let confirmed: Record<string, Trim> = {};
 let epoch = 0;
 
 export const subscribeTrims = store.subscribe;
@@ -32,35 +33,45 @@ export function syncTrims(): Promise<void> {
         if (isStale()) {
             return;
         }
-        const map: Record<string, Trim> = {};
+        const serverMap: Record<string, Trim> = {};
         for (const item of items) {
             if (item.end > item.start) {
-                map[item.track_key] = { start: item.start, end: item.end };
+                serverMap[item.track_key] = { start: item.start, end: item.end };
             }
         }
+        confirmed = serverMap;
+
+        const merged = { ...serverMap };
         const current = store.get();
         for (const key of queued.keys()) {
             if (current[key]) {
-                map[key] = current[key];
+                merged[key] = current[key];
             } else {
-                delete map[key];
+                delete merged[key];
             }
         }
-        return map;
+        return merged;
     });
 }
 
 export function clearTrimsCache() {
     epoch += 1;
     queued.clear();
+    confirmed = {};
     store.clear();
+}
+
+export function dropTrim(service: string, serviceId: string) {
+    const key = `${service}:${serviceId}`;
+    delete confirmed[key];
+    setKey(key, undefined);
 }
 
 export function getTrim(track: Track | undefined): Trim | null {
     if (!track) {
         return null;
     }
-    const trim = store.get()[String(getTrackKey(track))];
+    const trim = store.get()[getTrackKey(track)];
     return trim && trim.end > trim.start ? trim : null;
 }
 
@@ -80,8 +91,7 @@ export function saveTrim(track: Track, start: number, end: number, duration: num
     }
 
     const { service, serviceId } = track;
-    const key = String(getTrackKey(track));
-    const prev = store.get()[key];
+    const key = getTrackKey(track);
     const nextTrim = isReset ? null : { start: clampedStart, end: clampedEnd };
     const saveEpoch = epoch;
 
@@ -89,12 +99,23 @@ export function saveTrim(track: Track, start: number, end: number, duration: num
 
     const task = (queued.get(key) ?? Promise.resolve())
         .catch(() => undefined)
-        .then(() => (nextTrim === null
-            ? deleteTrackTrim(service, serviceId)
-            : upsertTrackTrim(service, serviceId, nextTrim.start, nextTrim.end).then(() => undefined)))
+        .then(async () => {
+            if (nextTrim === null) {
+                await deleteTrackTrim(service, serviceId);
+            } else {
+                await upsertTrackTrim(service, serviceId, nextTrim.start, nextTrim.end);
+            }
+            if (epoch === saveEpoch) {
+                if (nextTrim === null) {
+                    delete confirmed[key];
+                } else {
+                    confirmed[key] = nextTrim;
+                }
+            }
+        })
         .catch((err) => {
             if (epoch === saveEpoch && (store.get()[key] ?? null) === nextTrim) {
-                setKey(key, prev);
+                setKey(key, confirmed[key]);
             }
             throw err;
         })
