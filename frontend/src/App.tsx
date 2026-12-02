@@ -15,7 +15,7 @@ import { defaultServices } from "./shared/music/services.ts";
 import { usePlayer } from "./shared/player/usePlayer.ts";
 import LibraryPage from "./pages/LibraryPage.tsx";
 import { fetchUploads } from "./shared/library.ts";
-import { trackFromFile } from "./shared/music/convert.ts";
+import { AppContext } from "./shared/AppContext.tsx";
 import { dropTrim } from "./shared/player/trims.ts";
 import { usePlaylists } from "./shared/usePlaylists.ts";
 import { homeRoute } from "./shared/route.ts";
@@ -262,6 +262,22 @@ function App() {
     }
 
     return (
+      <AppContext
+          value={{
+              user,
+              services,
+              files,
+              currentTrack,
+              currentTrackId: player.currentTrack ? currentTrack.id : null,
+              onServicesChange: setServices,
+              onFilesChange: setFiles,
+              onFileDeleted: handleFileDeleted,
+              onLogout: handleLogout,
+              onSearch: setSearchQuery,
+              onOpenSources: () => openOverlay("sources"),
+              onPlayTrack: player.playTrack,
+          }}
+      >
       <div className={["app", player.isPlaying ? "is-playing" : "", isMobile ? "is-mobile" : "", isMobile && isPlayerExpanded ? "player-expanded" : ""].filter(Boolean).join(" ")}>
           <div className="content">
               {!isMobile && <Navbar
@@ -294,49 +310,24 @@ function App() {
                   </main>
               ) : page === "library" && searchQuery === "" ? (
                   <LibraryPage
-                      user={user}
-                      services={services}
-                      files={files}
-                      playingFileId={currentTrack.service === "local" ? Number(currentTrack.serviceId) : null}
-                      onFilesChange={setFiles}
-                      onPlay={(file) => player.playTrack(trackFromFile(file), files.map(trackFromFile))}
-                      onDeleted={handleFileDeleted}
-                      onLogout={handleLogout}
-                      onSearch={setSearchQuery}
-                      onServicesChange={setServices}
                       playlists={playlists}
                       playlistErrors={serviceErrors}
                       isLoadingPlaylists={isLoadingPlaylists}
                       openPlaylistId={openPlaylistId}
-                      currentTrackId={player.currentTrack ? currentTrack.id : null}
                       onOpenPlaylist={openPlaylist}
                       onCreatePlaylist={() => setNameModal({ mode: "create" })}
                       onRenamePlaylist={(playlist) => setNameModal({ mode: "rename", playlist })}
                       onDeletePlaylist={handleDeletePlaylist}
                       onTogglePlaylistHidden={togglePlaylistHidden}
-                      onPlayTrack={player.playTrack}
-                      onOpenSources={() => openOverlay("sources")}
                   />
               ) : (
               <MainPage
-                  user={user}
-                  services={services}
                   wave={wave}
                   recentTracks={recentTracks}
                   continuePlaylists={continuePlaylists}
-                  onPlayWave={playWave}
-                  currentTrackId={player.currentTrack ? currentTrack.id : null}
-                  onOpenPlaylist={openPlaylist}
-                  files={files}
-                  currentTrack={currentTrack}
-                  onPlay={player.playTrack}
-                  onLogout={handleLogout}
                   searchQuery={searchQuery}
-                  onSearch={setSearchQuery}
-                  onOpenSources={() => openOverlay("sources")}
-                  onServicesChange={setServices}
-                  onFilesChange={setFiles}
-                  onFileDeleted={handleFileDeleted}
+                  onOpenPlaylist={openPlaylist}
+                  onPlayWave={playWave}
                   onOpenLibrary={() => navigate({ page: "library", playlistId: null, query: "" })}
               />
               )}
@@ -396,6 +387,7 @@ function App() {
               />
           )}
       </div>
+      </AppContext>
     )
 }
 

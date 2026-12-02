@@ -4,35 +4,36 @@ import ContinueListening from "../widgets/ContinueListening.tsx";
 import RecentTracks from "../widgets/RecentTracks.tsx";
 import OwnMusic from "../widgets/OwnMusic.tsx";
 import SearchResults from "../widgets/SearchResults.tsx";
-import type { Service, Track, User, UserFile } from "../shared/types.ts";
+import type { Track } from "../shared/types.ts";
 import type { DailyWave, LibraryPlaylist } from "../shared/usePlaylists.ts";
 import { trackFromFile } from "../shared/music/convert.ts";
+import { useAppContext } from "../shared/AppContext.tsx";
 
 type MainPageProps = {
-    user: User
-    services: Service[]
     wave: DailyWave
     recentTracks: Track[]
     continuePlaylists: LibraryPlaylist[]
-    currentTrackId: string | null
+    searchQuery: string
     onOpenPlaylist: (id: string) => void
     onPlayWave: (seed: string) => void
-    files: UserFile[]
-    currentTrack: Track
-    onPlay: (track: Track, queue: Track[]) => void
-    onLogout: () => void
-    searchQuery: string
-    onSearch: (query: string) => void
-    onOpenSources: () => void
-    onServicesChange: (services: Service[]) => void
-    onFilesChange: (files: UserFile[]) => void
-    onFileDeleted: (file: UserFile) => void
     onOpenLibrary: () => void
 }
 
-function MainPage(props: MainPageProps) {
-    const { user, services, wave, recentTracks, continuePlaylists, currentTrackId, onOpenPlaylist, files, currentTrack, onPlay, onLogout } = props;
-    const { searchQuery, onSearch, onOpenSources, onServicesChange, onFilesChange, onFileDeleted, onOpenLibrary } = props;
+function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPlaylist, onPlayWave, onOpenLibrary }: MainPageProps) {
+    const {
+        user,
+        services,
+        files,
+        currentTrack,
+        currentTrackId,
+        onPlayTrack: onPlay,
+        onLogout,
+        onSearch,
+        onOpenSources,
+        onServicesChange,
+        onFilesChange,
+        onFileDeleted,
+    } = useAppContext();
     const playingFileId = currentTrack.service === "local" ? Number(currentTrack.serviceId) : null;
     const enabledKey = services.filter((service) => service.online).map((service) => service.id).join(",");
 
@@ -57,7 +58,7 @@ function MainPage(props: MainPageProps) {
     return (
         <main className="main">
             <Header user={user} services={services} onLogout={onLogout} onSearch={onSearch} onServicesChange={onServicesChange}/>
-            <WaveOfDay wave={wave} onPlayWave={props.onPlayWave}/>
+            <WaveOfDay wave={wave} onPlayWave={onPlayWave}/>
             <ContinueListening playlists={continuePlaylists} onOpenPlaylist={onOpenPlaylist} onOpenLibrary={onOpenLibrary}/>
 
             <div className="bottom-row">

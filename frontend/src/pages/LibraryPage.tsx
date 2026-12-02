@@ -7,7 +7,8 @@ import Equalizer from "../entities/Equalizer.tsx";
 import { formatTime } from "../shared/format.ts";
 import { deleteUpload } from "../shared/library.ts";
 import { AUDIO_ACCEPT, useUploader } from "../shared/useUploader.ts";
-import type { Service, User, UserFile } from "../shared/types.ts";
+import type { UserFile } from "../shared/types.ts";
+import { useAppContext } from "../shared/AppContext.tsx";
 import UploadIcon from "../shared/icons/upload.svg?react";
 import PencilIcon from "../shared/icons/pencil.svg?react";
 import CloseIcon from "../shared/icons/close.svg?react";
@@ -23,40 +24,40 @@ import { getServiceName } from "../shared/music/services.ts";
 import type { ServiceError, ServiceId } from "../shared/music/types.ts";
 import { playedDuration } from "../shared/player/trims.ts";
 import type { LibraryPlaylist } from "../shared/usePlaylists.ts";
-import type { Track } from "../shared/types.ts";
 import PlusIcon from "../shared/icons/plus.svg?react";
 import { EyeIcon, EyeOffIcon } from "../entities/EyeIcons.tsx";
 
 type LibraryPageProps = {
-    user: User
-    services: Service[]
-    files: UserFile[]
-    playingFileId: number | null
-    onFilesChange: (files: UserFile[]) => void
-    onPlay: (file: UserFile) => void
-    onDeleted: (file: UserFile) => void
-    onLogout: () => void
-    onSearch: (query: string) => void
-    onServicesChange: (services: Service[]) => void
     playlists: LibraryPlaylist[]
     playlistErrors?: ServiceError[]
     isLoadingPlaylists: boolean
     openPlaylistId: string | null
-    currentTrackId: string | null
     onOpenPlaylist: (id: string | null) => void
     onCreatePlaylist: () => void
     onRenamePlaylist: (playlist: LibraryPlaylist) => void
     onDeletePlaylist: (playlist: LibraryPlaylist) => void
     onTogglePlaylistHidden: (service: ServiceId, serviceId: string, hidden: boolean) => Promise<void>
-    onPlayTrack: (track: Track, queue: Track[]) => void
-    onOpenSources: () => void
 }
 
 function LibraryPage(props: LibraryPageProps) {
-    const { user, services, files, playingFileId, onFilesChange, onPlay, onDeleted } = props;
-    const { onLogout, onSearch, onServicesChange } = props;
-    const { playlists, playlistErrors = [], isLoadingPlaylists, openPlaylistId, currentTrackId } = props;
-    const { onOpenPlaylist, onCreatePlaylist, onRenamePlaylist, onDeletePlaylist, onTogglePlaylistHidden, onPlayTrack, onOpenSources } = props;
+    const {
+        user,
+        services,
+        files,
+        currentTrack,
+        currentTrackId,
+        onFilesChange,
+        onFileDeleted: onDeleted,
+        onLogout,
+        onSearch,
+        onServicesChange,
+        onPlayTrack,
+        onOpenSources,
+    } = useAppContext();
+    const playingFileId = currentTrack.service === "local" ? Number(currentTrack.serviceId) : null;
+    const onPlay = (file: UserFile) => onPlayTrack(trackFromFile(file), files.map(trackFromFile));
+    const { playlists, playlistErrors = [], isLoadingPlaylists, openPlaylistId } = props;
+    const { onOpenPlaylist, onCreatePlaylist, onRenamePlaylist, onDeletePlaylist, onTogglePlaylistHidden } = props;
     const openPlaylist = playlists.find((playlist) => playlist.id === openPlaylistId) ?? null;
     const hasServicePlaylists = playlists.some((playlist) => playlist.kind === "service");
     const visiblePlaylists = playlists.filter((playlist) => !playlist.hidden);
