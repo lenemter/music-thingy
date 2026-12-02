@@ -90,7 +90,7 @@ function AddToPlaylistModal({ track, playlists, onCreateNew, onClose }: AddToPla
                         </button>
                     </li>
                     {own.map((playlist) => {
-                        const id = playlist.id.slice("user:".length);
+                        const id = playlist.playlistId;
                         const storedPlaylist = stored.find((item) => item.id === id);
                         const isAdded = storedPlaylist ? hasTrack(storedPlaylist, track) : false;
                         return (
