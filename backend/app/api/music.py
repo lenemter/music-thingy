@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Annotated
 
 import httpx
@@ -60,6 +61,11 @@ from services.music.local import LocalFilesAdapter
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/music", tags=["music"])
+
+_LIKED_FAVORITES_CACHE: dict[
+    tuple[int, tuple[tuple[str, str | None], ...]],
+    tuple[float, int, list[TrackDTO]],
+] = {}
 
 
 async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
@@ -316,7 +322,18 @@ async def get_my_liked(
     res_acc = await db.exec(stmt_acc)
     accounts = [decrypt_service_account(acc) for acc in res_acc.all()]
 
-    service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit + offset)
+    cache_key = (current_user.id, tuple((a.service.value, a.account_id) for a in accounts))
+    now = time.monotonic()
+    cached = _LIKED_FAVORITES_CACHE.get(cache_key)
+    needed = limit + offset
+    if offset > 0 and cached and (now - cached[0]) < 30.0 and (cached[1] >= needed or len(cached[2]) < cached[1]):
+        service_tracks = cached[2]
+    else:
+        fetch_limit = max(needed, 500) if offset == 0 else needed
+        service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=fetch_limit)
+        if len(_LIKED_FAVORITES_CACHE) > 200:
+            _LIKED_FAVORITES_CACHE.clear()
+        _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
     for t in service_tracks:
         key = f"{t.service.value}:{t.service_id}"
         if key not in seen_keys:
