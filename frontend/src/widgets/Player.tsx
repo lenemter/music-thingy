@@ -8,7 +8,7 @@ import { formatTime } from "../shared/format.ts";
 import { setTrackLiked } from "../shared/favorites.ts";
 import { openAddToPlaylist } from "../shared/playlists.ts";
 import { showToast } from "../shared/toast.ts";
-import { getTrim, MIN_TRIM_LENGTH, saveTrim } from "../shared/player/trims.ts";
+import { getTrim, MIN_TRIM_LENGTH, saveTrim, subscribeTrims } from "../shared/player/trims.ts";
 import CloseIcon from "../shared/icons/close.svg?react";
 import PlusIcon from "../shared/icons/plus.svg?react";
 import type { PlayerControls } from "../shared/player/usePlayer.ts";
@@ -95,6 +95,8 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         }, 180);
     }
     const [savedTrim, setSavedTrim] = useState(() => getTrim(track));
+
+    useEffect(() => subscribeTrims(() => setSavedTrim(getTrim(track))), [track]);
 
     const service = services.find((item) => item.code === track.source);
     const sourceName = track.source === "ФАЙЛ" ? "Моя музыка" : service?.name ?? track.source;
@@ -188,19 +190,20 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         setTrimDraft({ ...trimDraft, end: Math.min(player.duration, end) });
     }
 
-    function confirmTrim() {
+    async function confirmTrim() {
         if (!trimDraft) {
             return;
         }
+        const isWhole = trimDraft.start <= 0.5 && trimDraft.end >= player.duration - 0.5;
         try {
-            saveTrim(track, trimDraft.start, trimDraft.end, player.duration);
+            await saveTrim(track, trimDraft.start, trimDraft.end, player.duration);
             setSavedTrim(getTrim(track));
-            const isWhole = trimDraft.start <= 0.5 && trimDraft.end >= player.duration - 0.5;
             if (!isWhole) {
                 showToast("Трек обрезан: " + formatTime(Math.floor(trimDraft.start)) + " — " + formatTime(Math.floor(trimDraft.end)));
             }
             closeTrim();
         } catch (err) {
+            setSavedTrim(getTrim(track));
             showToast(err instanceof Error ? err.message : "Не удалось сохранить обрезку");
         }
     }
