@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "../types.ts";
 import { createEngine, prefetchSource, resolveSource } from "./source.ts";
+import { startTrimFadeLoop } from "./trimFade.ts";
 import { getTrim } from "./trims.ts";
 import type { Trim } from "./trims.ts";
 import type { EngineEvents, PlayerEngine } from "./types.ts";
@@ -8,9 +9,6 @@ import type { EngineEvents, PlayerEngine } from "./types.ts";
 export type RepeatMode = "off" | "one"
 
 const UPCOMING_COUNT = 3;
-
-const TRIM_FADE_SECONDS = 1.5;
-const FADE_TICK_MS = 50;
 
 function shuffleTracks(tracks: Track[]) {
     const result = [...tracks];
@@ -113,37 +111,20 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
 
         let trimEndFired = false;
         let isEnginePlaying = false;
-        let appliedVolume = -1;
 
         clearInterval(fadeTimerRef.current);
         lastTimeRef.current = { time: 0, stamp: performance.now(), total: track.duration };
-        fadeTimerRef.current = setInterval(() => {
-            const engine = engineRef.current;
-            if (!isActual()) {
-                return;
-            }
-            if (!engine) {
-                return;
-            }
-            let factor = 1;
-            const trim = effectiveTrim(track);
-            const last = lastTimeRef.current;
-            if (trim && isEnginePlaying && !trimHoldRef.current) {
-                const now = last.time + (performance.now() - last.stamp) / 1000;
-                const fade = Math.min(TRIM_FADE_SECONDS, (trim.end - trim.start) / 4);
-                if (trim.start > 0.05) {
-                    factor = Math.min(factor, Math.max(0, Math.min(1, (now - trim.start) / fade)));
-                }
-                if (last.total > 0 && trim.end < last.total - 0.05) {
-                    factor = Math.min(factor, Math.max(0, Math.min(1, (trim.end - now) / fade)));
-                }
-            }
-            const volume = volumeRef.current * factor;
-            if (Math.abs(volume - appliedVolume) > 0.003) {
-                appliedVolume = volume;
-                engine.setVolume(volume);
-            }
-        }, FADE_TICK_MS);
+        fadeTimerRef.current = startTrimFadeLoop({
+            isActive: isActual,
+            getEngine: () => engineRef.current,
+            getTrim: () => effectiveTrim(track),
+            getBaseVolume: () => volumeRef.current,
+            getPlaybackSnapshot: () => ({
+                ...lastTimeRef.current,
+                isPlaying: isEnginePlaying,
+                isHeld: trimHoldRef.current,
+            }),
+        });
 
         const events: EngineEvents = {
             onTime: (time, total) => {
@@ -231,7 +212,6 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
                 engine.seek(trim.start);
                 setCurrentTime(trim.start);
                 engine.setVolume(0);
-                appliedVolume = 0;
             }
             engine.play();
         } catch (err) {
