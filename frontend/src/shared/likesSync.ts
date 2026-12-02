@@ -1,5 +1,5 @@
 import { fetchLikedPage } from "./api.ts";
-import { setLikedCache } from "./favorites.ts";
+import { syncLikedCache } from "./favorites.ts";
 import { migrateBrowserUploads } from "./library.ts";
 import { trackFromRead } from "./music/convert.ts";
 import type { TrackRead } from "./music/types.ts";
@@ -7,9 +7,7 @@ import type { TrackRead } from "./music/types.ts";
 const PAGE_SIZE = 100;
 const MAX_PAGES = 5;
 
-let running: Promise<void> | null = null;
-
-async function run() {
+async function fetchAllLiked() {
     await migrateBrowserUploads();
 
     const items: TrackRead[] = [];
@@ -20,14 +18,9 @@ async function run() {
             break;
         }
     }
-    setLikedCache(items.map(trackFromRead));
+    return items.map(trackFromRead);
 }
 
 export function syncLikes() {
-    if (!running) {
-        running = run().catch(() => undefined).finally(() => {
-            running = null;
-        });
-    }
-    return running;
+    return syncLikedCache(fetchAllLiked);
 }

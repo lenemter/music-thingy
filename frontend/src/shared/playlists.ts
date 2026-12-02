@@ -11,6 +11,7 @@ import {
 } from "./api.ts";
 import { trackFromRead } from "./music/convert.ts";
 import { getTrackKey } from "./favorites.ts";
+import { createSyncedStore } from "./syncedStore.ts";
 
 export type UserPlaylist = {
     id: string
@@ -22,16 +23,8 @@ export type UserPlaylist = {
 const PAGE_SIZE = 200;
 const MAX_PAGES = 10;
 
-const listeners = new Set<() => void>();
+const store = createSyncedStore<UserPlaylist[]>(() => []);
 const addListeners = new Set<(track: Track) => void>();
-
-let userPlaylists: UserPlaylist[] = [];
-let runningSync: Promise<void> | null = null;
-let syncEpoch = 0;
-
-function notify() {
-    listeners.forEach((listener) => listener());
-}
 
 function snapshot(track: Track): Track {
     const copy: Track = { ...track };
@@ -75,48 +68,28 @@ async function fetchAllPlaylistTracks(playlist: UserPlaylistRead): Promise<Track
     return items.map(trackFromRead);
 }
 
-async function runSync(epoch: number) {
+async function fetchAllPlaylists(): Promise<UserPlaylist[]> {
     const list = await fetchUserPlaylists();
     const tracksList = await Promise.all(list.map(fetchAllPlaylistTracks));
-    if (epoch !== syncEpoch) {
-        return;
-    }
-    userPlaylists = list.map((item, index) => ({
+    return list.map((item, index) => ({
         id: String(item.id),
         name: item.name,
         tracks: tracksList[index].map(snapshot),
         createdAt: Date.parse(item.created_at) || Date.now(),
     }));
-    notify();
 }
 
 export function syncUserPlaylists(): Promise<void> {
-    if (!runningSync) {
-        const epoch = syncEpoch;
-        runningSync = runSync(epoch).catch(() => undefined).finally(() => {
-            runningSync = null;
-        });
-    }
-    return runningSync;
+    return store.sync(fetchAllPlaylists);
 }
 
 export function clearUserPlaylistsCache() {
-    syncEpoch += 1;
-    runningSync = null;
-    userPlaylists = [];
-    notify();
+    store.clear();
 }
 
-export function subscribePlaylists(listener: () => void) {
-    listeners.add(listener);
-    return () => {
-        listeners.delete(listener);
-    };
-}
+export const subscribePlaylists = store.subscribe;
 
-export function getUserPlaylists(): UserPlaylist[] {
-    return userPlaylists;
-}
+export const getUserPlaylists = store.get;
 
 export async function createPlaylist(name: string, firstTrack?: Track | Track[]): Promise<UserPlaylist> {
     const initial = Array.isArray(firstTrack) ? firstTrack : firstTrack ? [firstTrack] : [];
@@ -137,21 +110,18 @@ export async function createPlaylist(name: string, firstTrack?: Track | Track[])
         tracks: uniqueInitial.map(snapshot),
         createdAt: Date.parse(created.created_at) || Date.now(),
     };
-    userPlaylists = [playlist, ...userPlaylists];
-    notify();
+    store.set([playlist, ...store.get()]);
     return playlist;
 }
 
 export async function renamePlaylist(id: string, name: string): Promise<void> {
     const updated = await renameUserPlaylist(id, name);
-    userPlaylists = userPlaylists.map((item) => (item.id === id ? { ...item, name: updated.name } : item));
-    notify();
+    store.set(store.get().map((item) => (item.id === id ? { ...item, name: updated.name } : item)));
 }
 
 export async function deletePlaylist(id: string): Promise<void> {
     await deleteUserPlaylist(id);
-    userPlaylists = userPlaylists.filter((item) => item.id !== id);
-    notify();
+    store.set(store.get().filter((item) => item.id !== id));
 }
 
 export function hasTrack(playlist: UserPlaylist, track: Track) {
@@ -160,37 +130,34 @@ export function hasTrack(playlist: UserPlaylist, track: Track) {
 }
 
 export async function addTrackToPlaylist(id: string, track: Track): Promise<void> {
-    const target = userPlaylists.find((item) => item.id === id);
+    const before = store.get();
+    const target = before.find((item) => item.id === id);
     if (!target || hasTrack(target, track)) {
         return;
     }
 
     const ref = trackToRef(track);
-    const before = userPlaylists;
-    userPlaylists = before.map((item) =>
+    store.set(before.map((item) =>
         item.id === id ? { ...item, tracks: [...item.tracks, snapshot(track)] } : item,
-    );
-    notify();
+    ));
 
     try {
         await addTrackToUserPlaylist(id, ref);
     } catch (err) {
-        userPlaylists = before;
-        notify();
+        store.set(before);
         throw err;
     }
 }
 
 export async function removeTrackFromPlaylist(id: string, track: Track): Promise<void> {
     const key = getTrackKey(track);
-    const before = userPlaylists;
-    userPlaylists = before.map((item) => {
+    const before = store.get();
+    store.set(before.map((item) => {
         if (item.id !== id) {
             return item;
         }
         return { ...item, tracks: item.tracks.filter((entry) => getTrackKey(entry) !== key) };
-    });
-    notify();
+    }));
 
     if (!track.service || !track.serviceId) {
         return;
@@ -199,8 +166,7 @@ export async function removeTrackFromPlaylist(id: string, track: Track): Promise
     try {
         await removeTrackFromUserPlaylist(id, track.service, track.serviceId);
     } catch (err) {
-        userPlaylists = before;
-        notify();
+        store.set(before);
         throw err;
     }
 }

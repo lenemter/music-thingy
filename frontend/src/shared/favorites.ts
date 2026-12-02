@@ -1,5 +1,6 @@
 import type { Track } from "./types.ts";
 import { likeTrack, unlikeTrack } from "./api.ts";
+import { createSyncedStore } from "./syncedStore.ts";
 
 type LikedEntry = {
     key: string
@@ -7,13 +8,12 @@ type LikedEntry = {
     likedAt: number
 }
 
-const listeners = new Set<() => void>();
-let likedEntries: LikedEntry[] = [];
-let hiddenKeys = new Set<string>();
-
-function notify() {
-    listeners.forEach((listener) => listener());
+type LikesState = {
+    entries: LikedEntry[]
+    hiddenKeys: Set<string>
 }
+
+const store = createSyncedStore<LikesState>(() => ({ entries: [], hiddenKeys: new Set() }));
 
 export function getTrackKey(track: Track) {
     return track.service && track.serviceId ? track.service + ":" + track.serviceId : track.id;
@@ -32,15 +32,11 @@ function snapshot(track: Track): Track {
     return copy;
 }
 
-export function subscribeLikes(listener: () => void) {
-    listeners.add(listener);
-    return () => {
-        listeners.delete(listener);
-    };
-}
+export const subscribeLikes = store.subscribe;
 
 export function getLikedTracks(): Track[] {
-    return likedEntries
+    const { entries, hiddenKeys } = store.get();
+    return entries
         .filter((entry) => !hiddenKeys.has(entry.key))
         .sort((a, b) => b.likedAt - a.likedAt)
         .map((entry) => ({ ...entry.track, liked: true }));
@@ -48,27 +44,39 @@ export function getLikedTracks(): Track[] {
 
 export function isTrackLiked(service: string, serviceId: string) {
     const key = getLikeKey(service, serviceId);
-    return likedEntries.some((entry) => entry.key === key) && !hiddenKeys.has(key);
+    const { entries, hiddenKeys } = store.get();
+    return entries.some((entry) => entry.key === key) && !hiddenKeys.has(key);
 }
 
 export function isLikeHidden(service: string, serviceId: string) {
-    return hiddenKeys.has(getLikeKey(service, serviceId));
+    return store.get().hiddenKeys.has(getLikeKey(service, serviceId));
 }
 
-export function setLikedCache(tracks: Track[]) {
+function buildEntries(tracks: Track[]): LikedEntry[] {
     const now = Date.now();
-    likedEntries = tracks.map((track, index) => ({
+    return tracks.map((track, index) => ({
         key: getTrackKey(track),
         track: snapshot(track),
         likedAt: now - index,
     }));
-    notify();
+}
+
+export function setLikedCache(tracks: Track[]) {
+    store.set({ ...store.get(), entries: buildEntries(tracks) });
+}
+
+export function syncLikedCache(fetcher: () => Promise<Track[]>): Promise<void> {
+    return store.sync(async () => {
+        const tracks = await fetcher();
+        return {
+            ...store.get(),
+            entries: buildEntries(tracks),
+        };
+    });
 }
 
 export function clearLikedCache() {
-    likedEntries = [];
-    hiddenKeys = new Set();
-    notify();
+    store.clear();
 }
 
 function likeInfo(track: Track) {
@@ -84,16 +92,15 @@ export async function sendLike(track: Track) {
 
 export async function setTrackLiked(track: Track, liked: boolean) {
     const key = getTrackKey(track);
-    const before = likedEntries;
-    const hiddenBefore = new Set(hiddenKeys);
+    const before = store.get();
 
-    const next = before.filter((entry) => entry.key !== key);
+    const nextEntries = before.entries.filter((entry) => entry.key !== key);
     if (liked) {
-        next.push({ key, track: snapshot(track), likedAt: Date.now() });
+        nextEntries.push({ key, track: snapshot(track), likedAt: Date.now() });
     }
-    likedEntries = next;
-    hiddenKeys.delete(key);
-    notify();
+    const nextHidden = new Set(before.hiddenKeys);
+    nextHidden.delete(key);
+    store.set({ entries: nextEntries, hiddenKeys: nextHidden });
 
     if (!track.service || !track.serviceId) {
         return;
@@ -105,14 +112,14 @@ export async function setTrackLiked(track: Track, liked: boolean) {
         } else {
             const result = await unlikeTrack(track.service, track.serviceId);
             if (!result.synced) {
-                hiddenKeys.add(key);
-                notify();
+                const current = store.get();
+                const hidden = new Set(current.hiddenKeys);
+                hidden.add(key);
+                store.set({ ...current, hiddenKeys: hidden });
             }
         }
     } catch (err) {
-        likedEntries = before;
-        hiddenKeys = hiddenBefore;
-        notify();
+        store.set(before);
         throw err;
     }
 }
