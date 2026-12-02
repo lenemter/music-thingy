@@ -3,6 +3,7 @@ import logging
 import sys
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -36,8 +37,12 @@ async def lifespan(app: FastAPI):
         logger.info("Database tables initialized successfully.")
     except Exception as e:  # noqa: BLE001
         logger.warning("Could not initialize database on startup: %s", e)
-    yield
-    await close_db()
+    app.state.http_client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    try:
+        yield
+    finally:
+        await app.state.http_client.aclose()
+        await close_db()
 
 
 app = FastAPI(
