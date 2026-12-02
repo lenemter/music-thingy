@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Navbar from "./widgets/Navbar.tsx";
 import Header from "./widgets/Header.tsx";
 import MainPage from "./pages/MainPage.tsx";
@@ -18,8 +18,8 @@ import { fetchUploads } from "./shared/library.ts";
 import { trackFromFile } from "./shared/music/convert.ts";
 import { dropTrim } from "./shared/player/trims.ts";
 import { usePlaylists } from "./shared/usePlaylists.ts";
-import { homeRoute, parseHash, routeToHash } from "./shared/route.ts";
-import type { Route } from "./shared/route.ts";
+import { homeRoute } from "./shared/route.ts";
+import { useOverlayHistory } from "./shared/useOverlayHistory.ts";
 import type { LibraryPlaylist } from "./shared/usePlaylists.ts";
 import { createPlaylist, deletePlaylist, renamePlaylist, subscribeAddToPlaylist } from "./shared/playlists.ts";
 import PlaylistNameModal from "./widgets/PlaylistNameModal.tsx";
@@ -33,14 +33,6 @@ import { showToast } from "./shared/toast.ts";
 import MobileTabBar from "./widgets/MobileTabBar.tsx";
 import type { MobileTab } from "./widgets/MobileTabBar.tsx";
 import { useIsMobile } from "./shared/useIsMobile.ts";
-
-type Overlay = "player" | "queue" | "sources"
-type Overlays = Partial<Record<Overlay | "dialog", boolean>>
-
-function currentOverlays(): Overlays {
-    const state = window.history.state as { overlays?: Overlays } | null;
-    return state && typeof state === "object" && state.overlays ? state.overlays : {};
-}
 
 type NameModal = { mode: "create", track?: Track } | { mode: "rename", playlist: LibraryPlaylist }
 
@@ -66,37 +58,32 @@ function App() {
         }
     }, [playingTrack]);
     const [services, setServices] = useState<Service[]>(defaultServices);
-    const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
-    const { page, query: searchQuery, playlistId: openPlaylistId } = route;
-    const [isSourcesOpen, setIsSourcesOpen] = useState(false);
     const isMobile = useIsMobile();
-    const [isPlayerExpanded, setIsPlayerExpanded] = useState(false);
-    const [isSheetOpening, setIsSheetOpening] = useState(false);
-    const [isSheetClosing, setIsSheetClosing] = useState(false);
-    const [wasPlayerExpanded, setWasPlayerExpanded] = useState(false);
-    if (wasPlayerExpanded !== isPlayerExpanded) {
-        setWasPlayerExpanded(isPlayerExpanded);
-        setIsSheetClosing(!isPlayerExpanded && isMobile);
-    }
-
-    useEffect(() => {
-        if (!isSheetClosing) {
-            return;
-        }
-        const timer = setTimeout(() => setIsSheetClosing(false), 220);
-        return () => clearTimeout(timer);
-    }, [isSheetClosing]);
-
-    useEffect(() => {
-        if (!isSheetOpening) {
-            return;
-        }
-        const timer = setTimeout(() => setIsSheetOpening(false), 300);
-        return () => clearTimeout(timer);
-    }, [isSheetOpening]);
     const [files, setFiles] = useState<UserFile[]>([]);
     const [servicesReady, setServicesReady] = useState(false);
     const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave, togglePlaylistHidden } = usePlaylists(user, services, files, servicesReady);
+    const [nameModal, setNameModal] = useState<NameModal | null>(null);
+    const [trackToAdd, setTrackToAdd] = useState<Track | null>(null);
+    const hasDialog = trackToAdd !== null || nameModal !== null;
+    const closeDialogs = useCallback(() => {
+        setTrackToAdd(null);
+        setNameModal(null);
+    }, []);
+    const {
+        route,
+        navigate,
+        isSourcesOpen,
+        setIsSourcesOpen,
+        isPlayerExpanded,
+        isSheetOpening,
+        isSheetClosing,
+        queueState,
+        isQueueOpen,
+        applyOverlays,
+        openOverlay,
+        closeOverlay,
+    } = useOverlayHistory(isMobile, hasDialog, closeDialogs);
+    const { page, query: searchQuery, playlistId: openPlaylistId } = route;
 
     const activeWaveSeed = player.isEndless ? waveSeed : isWaveResumed ? undefined : waveSeed;
 
@@ -129,92 +116,7 @@ function App() {
         player.playTrack(first[0], first, stream.canRepeat ? stream.take : undefined);
     }
 
-    const [nameModal, setNameModal] = useState<NameModal | null>(null);
-    const [trackToAdd, setTrackToAdd] = useState<Track | null>(null);
-    const [queueState, setQueueState] = useState<"closed" | "open" | "closing">("closed");
-    const isQueueOpen = queueState === "open";
-
-    useEffect(() => {
-        if (queueState !== "closing") {
-            return;
-        }
-        const timer = setTimeout(() => setQueueState("closed"), 200);
-        return () => clearTimeout(timer);
-    }, [queueState]);
-
     useEffect(() => subscribeAddToPlaylist(setTrackToAdd), []);
-
-    const hasDialog = trackToAdd !== null || nameModal !== null;
-    useEffect(() => {
-        const overlays = currentOverlays();
-        if (hasDialog && !overlays.dialog) {
-            window.history.pushState({ overlays: { ...overlays, dialog: true } }, "", window.location.href);
-        } else if (!hasDialog && overlays.dialog) {
-            window.history.back();
-        }
-    }, [hasDialog]);
-
-    function navigate(next: Route, replace = false) {
-        setRoute(next);
-        const hash = routeToHash(next);
-        const isOverOverlay = Object.values(currentOverlays()).some(Boolean);
-        if (isOverOverlay || (hash !== window.location.hash && !(hash === "#/" && window.location.hash === ""))) {
-            if (replace || isOverOverlay) {
-                window.history.replaceState(null, "", hash);
-            } else {
-                window.history.pushState(null, "", hash);
-            }
-        }
-    }
-
-    function applyOverlays(overlays: Overlays) {
-        setIsPlayerExpanded(Boolean(overlays.player));
-        setQueueState((state) => (overlays.queue ? "open" : state === "open" ? "closing" : state));
-        setIsSourcesOpen(Boolean(overlays.sources));
-    }
-
-    function openOverlay(name: Overlay) {
-        if (currentOverlays()[name]) {
-            applyOverlays(currentOverlays());
-            return;
-        }
-        const overlays = { ...currentOverlays(), [name]: true };
-        window.history.pushState({ overlays }, "", window.location.href);
-        if (name === "player") {
-            setIsSheetOpening(true);
-        }
-        applyOverlays(overlays);
-    }
-
-    function closeOverlay(name: Overlay) {
-        const overlays = currentOverlays();
-        if (overlays[name]) {
-            window.history.go(name === "player" && overlays.queue ? -2 : -1);
-            return;
-        }
-        applyOverlays({ ...overlays, [name]: false, ...(name === "player" ? { queue: false } : {}) });
-    }
-
-    useEffect(() => {
-        function handlePop() {
-            setRoute(parseHash(window.location.hash));
-            const overlays = currentOverlays();
-            setIsPlayerExpanded((wasExpanded) => {
-                if (overlays.player && !wasExpanded) {
-                    setIsSheetOpening(true);
-                }
-                return Boolean(overlays.player);
-            });
-            setQueueState((state) => (overlays.queue ? "open" : state === "open" ? "closing" : state));
-            setIsSourcesOpen(Boolean(overlays.sources));
-            if (!overlays.dialog) {
-                setTrackToAdd(null);
-                setNameModal(null);
-            }
-        }
-        window.addEventListener("popstate", handlePop);
-        return () => window.removeEventListener("popstate", handlePop);
-    }, []);
 
     function selectMobileTab(tab: MobileTab) {
         if (tab === "sources") {
