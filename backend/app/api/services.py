@@ -16,6 +16,7 @@ from app.config import settings
 from app.database import get_db
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
+from app.schemas.common import ServiceName
 from app.schemas.service import (
     ConnectServiceRequest,
     ServiceConnectionStatus,
@@ -28,7 +29,6 @@ from app.schemas.service import (
 )
 from services.music.aggregator import aggregator
 from services.music.dto import (
-    CODE_TO_SERVICE_MAP,
     SERVICE_CODE_MAP,
     SERVICE_NAME_MAP,
     Service,
@@ -87,14 +87,13 @@ async def get_user_connections(
 
 @router.post("/{service}/connect", response_model=ServiceConnectionStatus)
 async def connect_service(
-    service: str,
+    service: ServiceName,
     req: ConnectServiceRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ServiceConnectionStatus:
     """Connect a user account to a music service (Yandex, YouTube, or VK)."""
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
-    if not s_enum or s_enum not in (Service.YANDEX, Service.YOUTUBE, Service.VK):
+    if service not in (Service.YANDEX, Service.YOUTUBE, Service.VK):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported service for linking: '{service}'. Supported: yandex, youtube, vk",
@@ -106,7 +105,7 @@ async def connect_service(
     saved_extra_data: str | None = None
 
     # 1. Yandex Music validation
-    if s_enum == Service.YANDEX:
+    if service == Service.YANDEX:
         if not req.token:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -128,7 +127,7 @@ async def connect_service(
             )
 
     # 2. YouTube Music validation
-    elif s_enum == Service.YOUTUBE:
+    elif service == Service.YOUTUBE:
         auth_payload = req.auth_json or req.token
         if not auth_payload and not (req.client_id and req.client_secret and req.refresh_token):
             raise HTTPException(
@@ -158,7 +157,7 @@ async def connect_service(
             )
 
     # 3. VK Music validation
-    elif s_enum == Service.VK:
+    elif service == Service.VK:
         if not req.token:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -185,7 +184,7 @@ async def connect_service(
     # Save or update UserServiceAccount
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == s_enum.value,
+        UserServiceAccount.service == service,
     )
     res = await db.exec(stmt)
     acc = res.first()
@@ -193,7 +192,7 @@ async def connect_service(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=s_enum,
+            service=service,
             is_active=True,
             token=saved_token,
             refresh_token=req.refresh_token,
@@ -214,11 +213,11 @@ async def connect_service(
     await db.commit()
     await db.refresh(acc)
 
-    code = SERVICE_CODE_MAP.get(s_enum, s_enum.value.upper()[:2])
-    name = SERVICE_NAME_MAP.get(s_enum, s_enum.value.capitalize())
+    code = SERVICE_CODE_MAP.get(service, service.upper()[:2])
+    name = SERVICE_NAME_MAP.get(service, service.capitalize())
 
     return ServiceConnectionStatus(
-        service=s_enum.value,
+        service=service,
         code=code,
         name=name,
         connected=True,
@@ -230,21 +229,14 @@ async def connect_service(
 
 @router.delete("/{service}/disconnect", response_model=ServiceConnectionStatus)
 async def disconnect_service(
-    service: str,
+    service: ServiceName,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ServiceConnectionStatus:
     """Disconnect and remove credentials for a linked music service."""
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
-    if not s_enum:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown service: '{service}'",
-        )
-
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == s_enum.value,
+        UserServiceAccount.service == service,
     )
     res = await db.exec(stmt)
     acc = res.first()
@@ -252,11 +244,11 @@ async def disconnect_service(
         await db.delete(acc)
         await db.commit()
 
-    code = SERVICE_CODE_MAP.get(s_enum, s_enum.value.upper()[:2])
-    name = SERVICE_NAME_MAP.get(s_enum, s_enum.value.capitalize())
+    code = SERVICE_CODE_MAP.get(service, service.upper()[:2])
+    name = SERVICE_NAME_MAP.get(service, service.capitalize())
 
     return ServiceConnectionStatus(
-        service=s_enum.value,
+        service=service,
         code=code,
         name=name,
         connected=False,
@@ -268,22 +260,15 @@ async def disconnect_service(
 
 @router.put("/{service}/toggle", response_model=ServiceConnectionStatus)
 async def toggle_service(
-    service: str,
+    service: ServiceName,
     req: ToggleServiceRequest,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ServiceConnectionStatus:
     """Enable or disable a service source for search and recommendations."""
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
-    if not s_enum:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown service: '{service}'",
-        )
-
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == s_enum.value,
+        UserServiceAccount.service == service,
     )
     res = await db.exec(stmt)
     acc = res.first()
@@ -291,7 +276,7 @@ async def toggle_service(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=s_enum,
+            service=service,
             is_active=req.is_active,
         )
         db.add(acc)
@@ -302,11 +287,11 @@ async def toggle_service(
     await db.commit()
     await db.refresh(acc)
 
-    code = SERVICE_CODE_MAP.get(s_enum, s_enum.value.upper()[:2])
-    name = SERVICE_NAME_MAP.get(s_enum, s_enum.value.capitalize())
+    code = SERVICE_CODE_MAP.get(service, service.upper()[:2])
+    name = SERVICE_NAME_MAP.get(service, service.capitalize())
 
     return ServiceConnectionStatus(
-        service=s_enum.value,
+        service=service,
         code=code,
         name=name,
         connected=bool(acc.token or acc.extra_data),

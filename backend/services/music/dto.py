@@ -42,22 +42,6 @@ SERVICE_NAME_MAP: dict[Service, str] = {
     Service.LOCAL: "Локальные файлы",
 }
 
-CODE_TO_SERVICE_MAP: dict[str, Service] = {
-    "ЯМ": Service.YANDEX,
-    "SP": Service.SPOTIFY,
-    "SC": Service.SOUNDCLOUD,
-    "YT": Service.YOUTUBE,
-    "VK": Service.VK,
-    "yandex": Service.YANDEX,
-    "spotify": Service.SPOTIFY,
-    "soundcloud": Service.SOUNDCLOUD,
-    "youtube": Service.YOUTUBE,
-    "vk": Service.VK,
-    "вк": Service.VK,
-    "ФАЙЛ": Service.LOCAL,
-    "local": Service.LOCAL,
-}
-
 
 class PlaybackDTO(BaseModel):
     model_config = ConfigDict(frozen=True)
