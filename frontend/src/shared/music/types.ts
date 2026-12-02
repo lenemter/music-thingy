@@ -145,3 +145,12 @@ export type PlaylistPlayRead = {
     playlist_id: string
     played_at: string
 }
+
+export type TrackTrimRead = {
+    track_key: string
+    service: string
+    service_id: string
+    start: number
+    end: number
+    updated_at: string
+}

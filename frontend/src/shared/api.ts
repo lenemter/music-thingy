@@ -11,6 +11,7 @@ import type {
     ServiceItem,
     TrackRead,
     TrackRef,
+    TrackTrimRead,
     UserPlaylistRead,
 } from "./music/types.ts";
 
@@ -477,4 +478,24 @@ export async function fetchPlaylistPlays(): Promise<PlaylistPlayRead[]> {
 
 export async function recordPlaylistPlay(playlistId: string): Promise<PlaylistPlayRead> {
     return postJson("/api/history/playlists", { playlist_id: playlistId });
+}
+
+// ================= TRIMS =================
+
+export async function fetchTrackTrims(): Promise<TrackTrimRead[]> {
+    return requestJson("/api/trims");
+}
+
+export async function upsertTrackTrim(service: string, serviceId: string, start: number, end: number): Promise<TrackTrimRead> {
+    return requestJson(`/api/trims/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ start, end }),
+    });
+}
+
+export async function deleteTrackTrim(service: string, serviceId: string): Promise<void> {
+    await requestJson(`/api/trims/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
+        method: "DELETE",
+    });
 }
