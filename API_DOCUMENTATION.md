@@ -130,7 +130,7 @@
 ### 2.3. Получение информации о треке
 - **Маршрут:** `GET /api/music/tracks/{service}/{service_id}`
 - **Параметры пути:**
-  - `service`: Код или имя сервиса (например `yandex`, `ЯМ`).
+  - `service`: Имя сервиса (`yandex`, `youtube`, `vk`, `spotify`, `soundcloud`, `local`).
   - `service_id`: Идентификатор трека в сервисе (для Яндекса — `track_id` или `track_id:album_id`).
 - **Ответ (200 OK):**
 ```json
@@ -629,7 +629,64 @@
 
 ---
 
-## 6. Подключение новых адаптеров в будущем
+## 6. История прослушивания и запуски плейлистов (`/api/history`)
+
+Все эндпоинты требуют заголовок `Authorization: Bearer <access_token>`.
+
+### 6.1. Список прослушанных треков
+- **Маршрут:** `GET /api/history/tracks`
+- **Query параметры:** `offset` (int, по умолчанию `0`), `limit` (int, по умолчанию `100`, максимум `100`).
+- **Ответ (200 OK):** Массив `TrackRead[]` от самых новых к старым (с флагом `liked` и актуальными ссылками для `local`/`yandex`).
+
+### 6.2. Запись прослушивания трека
+- **Маршрут:** `POST /api/history/tracks`
+- **Тело запроса (JSON):** `TrackRef` (`service`, `service_id`, опционально `title`, `artist`, `cover`, `duration`).
+- **Поведение:** Дедуплицирует по `(service, service_id)`, обновляет `played_at` и метаданные, хранит не более `100` последних треков на пользователя.
+- **Ответ (204 No Content)**.
+
+### 6.3. История запусков плейлистов
+- **Маршрут:** `GET /api/history/playlists`
+- **Ответ (200 OK):** Массив `PlaylistPlayRead[]` (`{ "playlist_id": "liked", "played_at": "..." }`), отсортированный по убыванию `played_at`.
+
+### 6.4. Запись запуска плейлиста
+- **Маршрут:** `POST /api/history/playlists`
+- **Тело запроса (JSON):** `{"playlist_id": "liked"}` (например `liked`, `user:7`, `service:yandex:1001:3`).
+- **Ответ (200 OK):** Объект `PlaylistPlayRead`.
+
+---
+
+## 7. Обрезки треков (`/api/trims`)
+
+Все эндпоинты требуют заголовок `Authorization: Bearer <access_token>`.
+
+### 7.1. Список сохранённых обрезок
+- **Маршрут:** `GET /api/trims`
+- **Ответ (200 OK):** Массив `TrackTrimRead[]` (отсортирован по убыванию `updated_at`):
+```json
+[
+  {
+    "track_key": "yandex:178529:21940",
+    "service": "yandex",
+    "service_id": "178529:21940",
+    "start": 12.5,
+    "end": 95.0,
+    "updated_at": "2026-12-02T12:00:00Z"
+  }
+]
+```
+
+### 7.2. Создание или обновление обрезки
+- **Маршрут:** `PUT /api/trims/{service}/{service_id}`
+- **Тело запроса (JSON):** `{"start": 12.5, "end": 95.0}` (`0 <= start < end`, конечные числа).
+- **Ответ (200 OK):** Объект `TrackTrimRead`.
+
+### 7.3. Удаление обрезки
+- **Маршрут:** `DELETE /api/trims/{service}/{service_id}`
+- **Ответ (204 No Content):** Идемпотентно удаляет обрезку (при удалении загрузки через `DELETE /api/uploads/{id}` соответствующая обрезка `local:{id}` также удаляется автоматически).
+
+---
+
+## 8. Подключение новых адаптеров в будущем
 
 Для добавления нового музыкального сервиса (например, Spotify или SoundCloud):
 1. Реализуйте подкласс `BaseMusicAdapter` в `backend/services/music/<service>.py`.
