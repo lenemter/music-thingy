@@ -13,11 +13,13 @@ from app.database import get_db
 from app.models.trim import UserTrackTrim
 from app.models.user import User
 from app.schemas.trim import TrackTrimRead, TrackTrimRequest
+from services.music.dto import Service
 
 router = APIRouter(prefix="/api/trims", tags=["trims"])
 
 MAX_SERVICE_LENGTH = 50
 MAX_SERVICE_ID_LENGTH = 255
+ALLOWED_SERVICES = frozenset(s.value for s in Service)
 
 
 def _normalize_track_ref(service: str, service_id: str) -> tuple[str, str]:
@@ -32,6 +34,11 @@ def _normalize_track_ref(service: str, service_id: str) -> tuple[str, str]:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Слишком длинный идентификатор сервиса или трека",
+        )
+    if srv not in ALLOWED_SERVICES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Неизвестный музыкальный сервис",
         )
     return srv, sid
 

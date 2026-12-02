@@ -23,7 +23,7 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete
-from sqlmodel import select
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import (
@@ -454,9 +454,9 @@ async def delete_upload(
 
     await db.exec(
         delete(UserTrackTrim).where(
-            UserTrackTrim.user_id == current_user.id,  # type: ignore[arg-type]
-            UserTrackTrim.service == Service.LOCAL.value,  # type: ignore[arg-type]
-            UserTrackTrim.service_id == str(upload_id),  # type: ignore[arg-type]
+            col(UserTrackTrim.user_id) == current_user.id,
+            col(UserTrackTrim.service) == Service.LOCAL.value,
+            col(UserTrackTrim.service_id) == str(upload_id),
         )
     )
     await db.delete(upload)
