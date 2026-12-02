@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -13,7 +15,7 @@ from ytmusicapi.auth.oauth import OAuthCredentials
 
 from app.api.deps import get_current_user
 from app.config import settings
-from app.core.crypto import encrypt_secret
+from app.core.crypto import decrypt_secret, encrypt_secret
 from app.database import get_db
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
@@ -22,6 +24,9 @@ from app.schemas.service import (
     ConnectServiceRequest,
     ServiceConnectionStatus,
     ServiceStatusRead,
+    SpotifyOAuthConfigResponse,
+    SpotifyOAuthExchangeRequest,
+    SpotifyTokenResponse,
     ToggleServiceRequest,
     VkLoginRequest,
     YandexPollTokenRequest,
@@ -43,6 +48,7 @@ SUPPORTED_USER_SERVICES = [
     (Service.YANDEX, "ЯМ", "Яндекс Музыка"),
     (Service.YOUTUBE, "YT", "YouTube"),
     (Service.VK, "VK", "VK Музыка"),
+    (Service.SPOTIFY, "SP", "Spotify"),
 ]
 
 
@@ -570,3 +576,200 @@ async def login_vk(
         account_id=result["account_id"],
     )
     return {"status": "connected", "service": "vk", "account_name": result["account_name"]}
+
+
+@router.get("/spotify/oauth/config", response_model=SpotifyOAuthConfigResponse)
+async def get_spotify_oauth_config() -> SpotifyOAuthConfigResponse:
+    """Returns whether a server-level Spotify Client ID is configured."""
+    return SpotifyOAuthConfigResponse(
+        has_server_client=bool(settings.SPOTIFY_CLIENT_ID),
+        client_id=settings.SPOTIFY_CLIENT_ID,
+    )
+
+
+@router.post("/spotify/oauth/exchange")
+async def exchange_spotify_oauth_code(
+    req: SpotifyOAuthExchangeRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Exchanges a Spotify PKCE authorization code for tokens and links the user's Premium account."""
+    custom_cid = (req.client_id or "").strip()
+    cid = custom_cid or settings.SPOTIFY_CLIENT_ID
+    csec = (req.client_secret or "").strip() or (settings.SPOTIFY_CLIENT_SECRET if not custom_cid else None)
+    if not cid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Укажите Spotify Client ID для авторизации",
+        )
+
+    token_data: dict[str, str] = {
+        "grant_type": "authorization_code",
+        "code": req.code,
+        "redirect_uri": req.redirect_uri,
+        "client_id": cid,
+        "code_verifier": req.code_verifier,
+    }
+    if csec:
+        token_data["client_secret"] = csec
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            token_resp = await client.post("https://accounts.spotify.com/api/token", data=token_data)
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Не удалось связаться со Spotify: {exc}",
+            ) from exc
+
+        if token_resp.status_code >= 400:
+            err_payload = token_resp.json() if token_resp.content else {}
+            err_msg = err_payload.get("error_description") or err_payload.get("error") or "Ошибка авторизации Spotify"
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_msg)
+
+        tokens = token_resp.json()
+        access_token = tokens.get("access_token")
+        refresh_token = tokens.get("refresh_token")
+        if not access_token:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spotify не выдал access_token")
+
+        try:
+            me_resp = await client.get(
+                "https://api.spotify.com/v1/me",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Не удалось получить профиль Spotify: {exc}",
+            ) from exc
+
+        if me_resp.status_code >= 400:
+            raw_body = me_resp.text
+            logger.warning("Spotify /v1/me failed (%s): %s", me_resp.status_code, raw_body)
+            spotify_msg = raw_body
+            try:
+                err_json = me_resp.json()
+                if isinstance(err_json, dict):
+                    err_obj = err_json.get("error")
+                    if isinstance(err_obj, dict) and err_obj.get("message"):
+                        spotify_msg = err_obj["message"]
+                    elif isinstance(err_obj, str):
+                        spotify_msg = err_json.get("error_description") or err_obj
+            except ValueError:
+                spotify_msg = raw_body
+            if me_resp.status_code == 403 and "unavailable in this country" in spotify_msg.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Spotify недоступен в этом регионе с текущего IP-адреса. Включите VPN и попробуйте снова.",
+                )
+            hint = (
+                " Убедитесь, что аккаунт добавлен в User Management приложения."
+                if me_resp.status_code == 403
+                else ""
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Не удалось получить профиль Spotify ({me_resp.status_code}: {spotify_msg}).{hint}",
+            )
+
+        me = me_resp.json()
+
+    if me.get("product") != "premium":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Для воспроизведения Spotify через плеер требуется подписка Spotify Premium",
+        )
+
+    expires_at = time.time() + int(tokens.get("expires_in") or 3600)
+    extra: dict[str, Any] = {
+        "client_id": cid,
+        "refresh_token": refresh_token,
+        "expires_at": expires_at,
+    }
+    if csec:
+        extra["client_secret"] = csec
+
+    account_name = me.get("display_name") or me.get("id") or "Spotify"
+    account_id = me.get("id")
+
+    await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service.SPOTIFY,
+        is_active=True,
+        token=access_token,
+        refresh_token=refresh_token,
+        extra_data=json.dumps(extra),
+        account_name=account_name,
+        account_id=account_id,
+    )
+    return {"status": "connected", "service": "spotify", "account_name": account_name}
+
+
+@router.get("/spotify/token", response_model=SpotifyTokenResponse)
+async def get_spotify_access_token(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> SpotifyTokenResponse:
+    """Returns a fresh Spotify access token for the frontend Web Playback SDK."""
+    stmt = select(UserServiceAccount).where(
+        UserServiceAccount.user_id == (current_user.id or 0),
+        UserServiceAccount.service == Service.SPOTIFY,
+    )
+    acc = (await db.exec(stmt)).first()
+    if not acc or not acc.is_active or not (acc.token or acc.extra_data):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Spotify не привязан")
+
+    access_token = decrypt_secret(acc.token)
+    extra_raw = decrypt_secret(acc.extra_data)
+    extra: dict[str, Any] = {}
+    if extra_raw:
+        try:
+            parsed = json.loads(extra_raw)
+            if isinstance(parsed, dict):
+                extra = parsed
+        except json.JSONDecodeError:
+            pass
+
+    expires_at = extra.get("expires_at")
+    refresh_token = extra.get("refresh_token") or decrypt_secret(acc.refresh_token)
+    client_id = extra.get("client_id") or settings.SPOTIFY_CLIENT_ID
+    client_secret = extra.get("client_secret")
+
+    needs_refresh = not access_token or (isinstance(expires_at, (int, float)) and time.time() >= float(expires_at) - 60)
+    if needs_refresh and refresh_token and client_id:
+        data: dict[str, str] = {
+            "grant_type": "refresh_token",
+            "refresh_token": str(refresh_token),
+            "client_id": str(client_id),
+        }
+        if client_secret:
+            data["client_secret"] = str(client_secret)
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post("https://accounts.spotify.com/api/token", data=data)
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Сессия Spotify истекла — перепривяжите аккаунт",
+            )
+        payload = resp.json()
+        access_token = payload.get("access_token")
+        if not access_token:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Spotify не вернул токен")
+        if payload.get("refresh_token"):
+            refresh_token = payload["refresh_token"]
+            extra["refresh_token"] = refresh_token
+        extra["expires_at"] = time.time() + int(payload.get("expires_in") or 3600)
+
+        acc.token = encrypt_secret(access_token)
+        acc.refresh_token = encrypt_secret(refresh_token)
+        acc.extra_data = encrypt_secret(json.dumps(extra))
+        db.add(acc)
+        await db.commit()
+
+    if not access_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Токен Spotify недоступен")
+
+    return SpotifyTokenResponse(access_token=access_token)

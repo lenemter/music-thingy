@@ -280,7 +280,7 @@ def test_user_service_connections_flow(client: TestClient):
     resp = client.get("/api/services/connections", headers=headers)
     assert resp.status_code == 200
     conns = resp.json()
-    assert len(conns) == 3
+    assert len(conns) == 4
     for c in conns:
         assert c["connected"] is False
 
