@@ -60,7 +60,7 @@ async def get_user_connections(
     """Returns account connection and activation status for each service for the current user."""
     stmt = select(UserServiceAccount).where(UserServiceAccount.user_id == current_user.id)
     res = await db.exec(stmt)
-    accounts = {acc.service.lower(): acc for acc in res.all()}
+    accounts = {acc.service.value: acc for acc in res.all()}
 
     statuses: list[ServiceConnectionStatus] = []
     for s_enum, code, name in SUPPORTED_USER_SERVICES:
@@ -193,7 +193,7 @@ async def connect_service(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=s_enum.value,
+            service=s_enum,
             is_active=True,
             token=saved_token,
             refresh_token=req.refresh_token,
@@ -291,7 +291,7 @@ async def toggle_service(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=s_enum.value,
+            service=s_enum,
             is_active=req.is_active,
         )
         db.add(acc)
@@ -399,7 +399,7 @@ async def poll_youtube_token(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=Service.YOUTUBE.value,
+            service=Service.YOUTUBE,
             token=token_json,
             refresh_token=token_data.get("refresh_token"),
             account_name="YouTube Music",
@@ -483,7 +483,7 @@ async def poll_yandex_token(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=Service.YANDEX.value,
+            service=Service.YANDEX,
             token=token.access_token,
             refresh_token=token.refresh_token,
             account_name=account_name,
@@ -595,7 +595,7 @@ async def login_vk(
     if not acc:
         acc = UserServiceAccount(
             user_id=current_user.id or 0,
-            service=Service.VK.value,
+            service=Service.VK,
             token=result["token"],
             extra_data=extra_data,
             account_name=result["account_name"],

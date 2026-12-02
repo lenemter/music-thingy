@@ -138,7 +138,7 @@ async def _resolve_track_snapshot(
     db: AsyncSession,
     user: User,
     ref: TrackRef,
-) -> tuple[str, str, str, str, str | None, int]:
+) -> tuple[Service, str, str, str, str | None, int]:
     srv = ref.service
     sid = ref.service_id
 
@@ -329,7 +329,7 @@ async def get_playlist_tracks(
 
     tracks_out: list[TrackRead] = []
     for row in rows:
-        srv = row.service.lower()
+        srv = row.service
         key = f"{srv}:{row.service_id}"
         numeric_id = abs(hash(key)) % 10_000_000 + 1
         source_code = _get_source_code(srv)

@@ -54,23 +54,23 @@ router = APIRouter(prefix="/api/music", tags=["music"])
 
 
 async def _get_user_liked_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
-    """Return set of (service_lowercase, service_id) liked by user in local database."""
+    """Return set of (service, service_id) liked by user in local database."""
     if not user_id:
         return set()
     stmt = select(UserLike.service, UserLike.service_id).where(UserLike.user_id == user_id)
     res = await db.exec(stmt)
-    return {(s.lower(), sid) for s, sid in res.all()}
+    return {(s, sid) for s, sid in res.all()}
 
 
 async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
-    """Return set of (service_lowercase, service_id) hidden by user in local database."""
+    """Return set of (service, service_id) hidden by user in local database."""
     if not user_id:
         return set()
     stmt = select(HiddenServicePlaylist.service, HiddenServicePlaylist.service_id).where(
         HiddenServicePlaylist.user_id == user_id
     )
     res = await db.exec(stmt)
-    return {(s.lower(), sid) for s, sid in res.all()}
+    return {(s, sid) for s, sid in res.all()}
 
 
 def _get_source_code(service: str) -> str:
@@ -193,12 +193,11 @@ async def search_music(
     if current_user and current_user.id:
         stmt = select(UserServiceAccount).where(UserServiceAccount.user_id == current_user.id)
         res = await db.exec(stmt)
-        user_accounts = {acc.service.lower(): acc for acc in res.all()}
+        user_accounts = {acc.service: acc for acc in res.all()}
 
         # Build custom user adapters
-        for srv_name, acc in user_accounts.items():
-            s_enum = CODE_TO_SERVICE_MAP.get(srv_name)
-            if s_enum and acc.is_active:
+        for s_enum, acc in user_accounts.items():
+            if acc.is_active:
                 adapter = aggregator.create_user_adapter(s_enum, token=acc.token, extra_data=acc.extra_data)
                 if adapter:
                     user_adapters[s_enum] = adapter
@@ -377,12 +376,11 @@ async def get_my_liked(
         adapters[Service.LOCAL] = local_adapter
 
     for like in local_likes:
-        key = f"{like.service.lower()}:{like.service_id}"
+        srv = like.service
+        key = f"{srv}:{like.service_id}"
         seen_keys.add(key)
         numeric_id = abs(hash(key)) % 10_000_000 + 1
-        srv = like.service.lower()
-        s_enum = CODE_TO_SERVICE_MAP.get(srv)
-        adapter = adapters.get(s_enum) if s_enum else None
+        adapter = adapters.get(srv)
 
         if adapter:
             t_dto = await aggregator.get_track(srv, like.service_id, adapter=adapter)
@@ -814,8 +812,8 @@ async def hide_service_playlist(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     """Hide an external service playlist from the user's visible library."""
-    srv = service.lower()
-    if srv not in CODE_TO_SERVICE_MAP:
+    s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
+    if not s_enum:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unknown service: {service}",
@@ -825,12 +823,12 @@ async def hide_service_playlist(
 
     stmt = select(HiddenServicePlaylist).where(
         HiddenServicePlaylist.user_id == current_user.id,
-        HiddenServicePlaylist.service == srv,
+        HiddenServicePlaylist.service == s_enum,
         HiddenServicePlaylist.service_id == service_id,
     )
     res = await db.exec(stmt)
     if not res.first():
-        db.add(HiddenServicePlaylist(user_id=current_user.id, service=srv, service_id=service_id))
+        db.add(HiddenServicePlaylist(user_id=current_user.id, service=s_enum, service_id=service_id))
         await db.commit()
 
 
