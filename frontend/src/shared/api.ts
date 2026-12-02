@@ -177,8 +177,8 @@ export async function fetchMe(): Promise<User | null> {
 }
 
 export async function login(email: string, password: string, name?: string) {
-    const data = await postJson("/api/auth/token/", { email, password });
-    saveTokens({ access: String(data.access), refresh: String(data.refresh) });
+    const data = await postJson("/api/auth/token", { email, password });
+    saveTokens({ access: String(data.access_token), refresh: String(data.refresh_token) });
     const user: User = { name: name || email.split("@")[0], email };
     saveUser(user);
 
@@ -187,7 +187,7 @@ export async function login(email: string, password: string, name?: string) {
 }
 
 export async function register(email: string, name: string, password: string) {
-    await postJson("/api/auth/register/", { email, display_name: name, password });
+    await postJson("/api/auth/register", { email, display_name: name, password });
     return login(email, password, name);
 }
 
@@ -200,12 +200,12 @@ async function requestNewTokens() {
     }
 
     try {
-        const data = await sendRequest("/api/auth/token/refresh/", {
+        const data = await sendRequest("/api/auth/token/refresh", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh: tokens.refresh }),
+            body: JSON.stringify({ refresh_token: tokens.refresh }),
         });
-        saveTokens({ access: String(data.access), refresh: String(data.refresh ?? tokens.refresh) });
+        saveTokens({ access: String(data.access_token), refresh: String(data.refresh_token ?? tokens.refresh) });
         return true;
     } catch (error) {
         if (error instanceof ApiError && (error.status === 400 || error.status === 401 || error.status === 422)) {
@@ -341,7 +341,6 @@ export type UserFileRead = {
     size: number
     audio_url: string
     cover_url: string | null
-    cover: string | null
     is_edited: boolean
     created_at: string
 }

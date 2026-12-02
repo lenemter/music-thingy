@@ -46,14 +46,11 @@ async def _authenticate_and_create_tokens(identifier: str, password: str, db: As
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
-        access=access_token,
-        refresh=refresh_token,
         token_type="bearer",
     )
 
 
 @router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
-@router.post("/register/", response_model=UserRead, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def register(
     user_in: UserCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -80,9 +77,7 @@ async def register(
 
 
 @router.post("/token", response_model=Token)
-@router.post("/token/", response_model=Token, include_in_schema=False)
 @router.post("/login", response_model=Token)
-@router.post("/login/", response_model=Token, include_in_schema=False)
 async def login(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
@@ -96,7 +91,7 @@ async def login(
         try:
             body = await request.json()
             login_req = LoginRequest(**body)
-            identifier = login_req.get_identifier()
+            identifier = str(login_req.email)
             password = login_req.password
         except (ValueError, TypeError, KeyError, ValidationError) as e:
             raise HTTPException(
@@ -120,13 +115,11 @@ async def login(
 
 
 @router.post("/token/refresh", response_model=Token)
-@router.post("/token/refresh/", response_model=Token, include_in_schema=False)
 async def refresh_token(
     refresh_req: RefreshTokenRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Token:
-    token_str = refresh_req.get_token()
-    payload = decode_token(token_str)
+    payload = decode_token(refresh_req.refresh_token)
 
     if payload.get("type") != "refresh":
         raise HTTPException(
@@ -169,14 +162,11 @@ async def refresh_token(
     return Token(
         access_token=access_token,
         refresh_token=new_refresh_token,
-        access=access_token,
-        refresh=new_refresh_token,
         token_type="bearer",
     )
 
 
 @router.get("/me", response_model=UserRead)
-@router.get("/me/", response_model=UserRead, include_in_schema=False)
 async def get_me(
     current_user: Annotated[User, Depends(get_current_active_user)],
 ) -> User:
