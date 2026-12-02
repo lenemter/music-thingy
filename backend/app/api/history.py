@@ -61,7 +61,7 @@ async def get_listening_history(
 
     tracks_out: list[TrackRead] = []
     for row in rows:
-        srv = row.service.lower()
+        srv = row.service
         key = f"{srv}:{row.service_id}"
         numeric_id = abs(hash(key)) % 10_000_000 + 1
         source_code = _get_source_code(srv)

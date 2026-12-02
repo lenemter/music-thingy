@@ -2,24 +2,24 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import AfterValidator, StringConstraints
+from pydantic import BeforeValidator, StringConstraints
 
 from services.music.dto import Service
 
-ALLOWED_SERVICES = frozenset(s.value for s in Service)
+
+def _parse_service(value: str | Service) -> Service:
+    if isinstance(value, Service):
+        return value
+    cleaned = value.strip().lower()
+    if not cleaned or len(cleaned) > 50:
+        raise ValueError("Некорректный музыкальный сервис")
+    try:
+        return Service(cleaned)
+    except ValueError as exc:
+        raise ValueError("Неизвестный музыкальный сервис") from exc
 
 
-def _validate_known_service(value: str) -> str:
-    if value not in ALLOWED_SERVICES:
-        raise ValueError("Неизвестный музыкальный сервис")
-    return value
-
-
-ServiceName = Annotated[
-    str,
-    StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=50),
-    AfterValidator(_validate_known_service),
-]
+ServiceName = Annotated[Service, BeforeValidator(_parse_service)]
 
 ServiceId = Annotated[
     str,

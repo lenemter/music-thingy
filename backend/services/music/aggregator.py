@@ -46,7 +46,8 @@ _R = TypeVar("_R")
 
 
 class ServiceCredentials(Protocol):
-    service: str
+    @property
+    def service(self) -> str: ...
     token: str | None
     extra_data: str | None
     account_id: str | None

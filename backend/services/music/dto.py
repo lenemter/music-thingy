@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,7 +15,7 @@ class PlaybackKind(str, Enum):
     DIRECT_URL = "direct_url"                # direct web url to mp3/audio
 
 
-class Service(str, Enum):
+class Service(StrEnum):
     YOUTUBE = "youtube"
     SOUNDCLOUD = "soundcloud"
     SPOTIFY = "spotify"
