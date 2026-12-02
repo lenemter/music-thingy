@@ -9,6 +9,8 @@ import type {
     ServiceConnection,
     ServiceItem,
     TrackRead,
+    TrackRef,
+    UserPlaylistRead,
 } from "./music/types.ts";
 
 const TOKENS_KEY = "signal-tokens";
@@ -412,4 +414,48 @@ export async function unlikeTrack(service: string, serviceId: string): Promise<L
 
 export async function connectYouTubeWithHeaders(headers: Record<string, string>): Promise<void> {
     await postJson("/api/services/youtube/connect", { auth_json: JSON.stringify(headers) });
+}
+
+// ================= USER PLAYLISTS =================
+
+export async function fetchUserPlaylists(): Promise<UserPlaylistRead[]> {
+    return requestJson("/api/playlists");
+}
+
+export async function fetchUserPlaylistTracks(playlistId: string, offset: number, limit: number): Promise<TrackRead[]> {
+    return requestJson(`/api/playlists/${encodeURIComponent(playlistId)}/tracks?offset=${offset}&limit=${limit}`);
+}
+
+export async function createUserPlaylist(name: string, tracks: TrackRef[] = []): Promise<UserPlaylistRead> {
+    return requestJson("/api/playlists", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, tracks }),
+    });
+}
+
+export async function renameUserPlaylist(playlistId: string, name: string): Promise<UserPlaylistRead> {
+    return requestJson(`/api/playlists/${encodeURIComponent(playlistId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+    });
+}
+
+export async function deleteUserPlaylist(playlistId: string): Promise<void> {
+    await requestJson(`/api/playlists/${encodeURIComponent(playlistId)}`, { method: "DELETE" });
+}
+
+export async function addTrackToUserPlaylist(playlistId: string, track: TrackRef): Promise<UserPlaylistRead> {
+    return requestJson(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(track),
+    });
+}
+
+export async function removeTrackFromUserPlaylist(playlistId: string, service: string, serviceId: string): Promise<UserPlaylistRead> {
+    return requestJson(`/api/playlists/${encodeURIComponent(playlistId)}/tracks/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
+        method: "DELETE",
+    });
 }

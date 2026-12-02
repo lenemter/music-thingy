@@ -9,6 +9,7 @@ import { markPlaylistPlayed } from "../shared/history.ts";
 import { getTrackKey } from "../shared/favorites.ts";
 import { formatLongTime, trackCount } from "../shared/format.ts";
 import { getServiceName } from "../shared/music/services.ts";
+import { showToast } from "../shared/toast.ts";
 import type { LibraryPlaylist } from "../shared/usePlaylists.ts";
 import type { Service, Track } from "../shared/types.ts";
 import PlayIcon from "../shared/icons/play.svg?react";
@@ -161,7 +162,11 @@ function PlaylistView(props: PlaylistViewProps) {
                             onPlay={(item) => onPlay(item, playable)}
                             onUnavailableClick={onOpenSources}
                             onRemove={playlist.kind === "user"
-                                ? (item) => removeTrackFromPlaylist(playlist.id.slice("user:".length), item)
+                                ? (item) => {
+                                    removeTrackFromPlaylist(playlist.id.slice("user:".length), item).catch((err) => {
+                                        showToast(err instanceof Error ? err.message : "Не удалось убрать трек");
+                                    });
+                                }
                                 : undefined}
                         />
                     ))}
