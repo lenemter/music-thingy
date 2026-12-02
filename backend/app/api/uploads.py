@@ -59,6 +59,30 @@ def _get_covers_dir() -> Path:
     return covers_dir
 
 
+def _remove_file_if_exists(path: Path) -> None:
+    if path.exists():
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+async def _get_owned_upload(
+    db: AsyncSession,
+    user_id: int,
+    upload_id: int,
+) -> UserUpload:
+    stmt = select(UserUpload).where(
+        UserUpload.id == upload_id,
+        UserUpload.user_id == user_id,
+    )
+    upload = (await db.exec(stmt)).first()
+    if not upload:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Аудиозапись не найдена",
+        )
+    return upload
+
+
 def _upload_to_user_file_read(u: UserUpload) -> UserFileRead:
     assert u.id is not None
     size_mb = round(u.file_size_bytes / (1024 * 1024), 1)
@@ -212,17 +236,7 @@ async def get_upload(
 ) -> UserFileRead:
     """Get metadata for a specific uploaded track."""
     assert current_user.id is not None
-    stmt = select(UserUpload).where(
-        UserUpload.id == upload_id,
-        UserUpload.user_id == current_user.id,
-    )
-    res = await db.exec(stmt)
-    upload = res.first()
-    if not upload:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Аудиозапись не найдена",
-        )
+    upload = await _get_owned_upload(db, current_user.id, upload_id)
     return _upload_to_user_file_read(upload)
 
 
@@ -235,17 +249,7 @@ async def edit_upload(
 ) -> UserFileRead:
     """Edit title and artist of an uploaded track."""
     assert current_user.id is not None
-    stmt = select(UserUpload).where(
-        UserUpload.id == upload_id,
-        UserUpload.user_id == current_user.id,
-    )
-    res = await db.exec(stmt)
-    upload = res.first()
-    if not upload:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Аудиозапись не найдена",
-        )
+    upload = await _get_owned_upload(db, current_user.id, upload_id)
 
     new_title = req.title if req.title is not None else req.name
     if new_title is not None and new_title.strip():
@@ -272,17 +276,7 @@ async def update_upload_cover(
 ) -> UserFileRead:
     """Set or replace the cover image or cover template for an uploaded track."""
     assert current_user.id is not None
-    stmt = select(UserUpload).where(
-        UserUpload.id == upload_id,
-        UserUpload.user_id == current_user.id,
-    )
-    res = await db.exec(stmt)
-    upload = res.first()
-    if not upload:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Аудиозапись не найдена",
-        )
+    upload = await _get_owned_upload(db, current_user.id, upload_id)
 
     content_type = request.headers.get("content-type", "")
 
@@ -295,14 +289,8 @@ async def update_upload_cover(
             cover_val = ""
 
         if cover_val.startswith("template:"):
-            # Remove previous file cover if existed
             if upload.cover_file:
-                old_file = _get_covers_dir() / upload.cover_file
-                if old_file.exists():
-                    try:
-                        os.remove(old_file)
-                    except OSError:
-                        pass
+                _remove_file_if_exists(_get_covers_dir() / upload.cover_file)
                 upload.cover_file = None
 
             upload.cover_template = cover_val
@@ -331,14 +319,8 @@ async def update_upload_cover(
                 detail=f"Неподдерживаемый формат изображения {img_ext}. Допустимы: {', '.join(ALLOWED_IMAGE_EXTENSIONS)}",
             )
 
-        # Remove previous file cover if existed
         if upload.cover_file:
-            old_file = _get_covers_dir() / upload.cover_file
-            if old_file.exists():
-                try:
-                    os.remove(old_file)
-                except OSError:
-                    pass
+            _remove_file_if_exists(_get_covers_dir() / upload.cover_file)
 
         new_cover_name = f"{current_user.id}_{uuid.uuid4().hex[:12]}{img_ext}"
         img_dest = _get_covers_dir() / new_cover_name
@@ -354,14 +336,8 @@ async def update_upload_cover(
         return _upload_to_user_file_read(upload)
 
     elif isinstance(cover_item, str) and cover_item.strip().startswith("template:"):
-        # Remove previous file cover if existed
         if upload.cover_file:
-            old_file = _get_covers_dir() / upload.cover_file
-            if old_file.exists():
-                try:
-                    os.remove(old_file)
-                except OSError:
-                    pass
+            _remove_file_if_exists(_get_covers_dir() / upload.cover_file)
             upload.cover_file = None
 
         upload.cover_template = cover_item.strip()
@@ -385,25 +361,10 @@ async def delete_upload_cover(
 ) -> UserFileRead:
     """Remove cover image or template from an uploaded track."""
     assert current_user.id is not None
-    stmt = select(UserUpload).where(
-        UserUpload.id == upload_id,
-        UserUpload.user_id == current_user.id,
-    )
-    res = await db.exec(stmt)
-    upload = res.first()
-    if not upload:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Аудиозапись не найдена",
-        )
+    upload = await _get_owned_upload(db, current_user.id, upload_id)
 
     if upload.cover_file:
-        old_file = _get_covers_dir() / upload.cover_file
-        if old_file.exists():
-            try:
-                os.remove(old_file)
-            except OSError:
-                pass
+        _remove_file_if_exists(_get_covers_dir() / upload.cover_file)
         upload.cover_file = None
 
     upload.cover_template = None
@@ -423,34 +384,11 @@ async def delete_upload(
 ) -> Response:
     """Delete an uploaded track and its files from disk and database."""
     assert current_user.id is not None
-    stmt = select(UserUpload).where(
-        UserUpload.id == upload_id,
-        UserUpload.user_id == current_user.id,
-    )
-    res = await db.exec(stmt)
-    upload = res.first()
-    if not upload:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Аудиозапись не найдена",
-        )
+    upload = await _get_owned_upload(db, current_user.id, upload_id)
 
-    # Delete audio file
-    audio_path = settings.upload_dir_path / upload.filename
-    if audio_path.exists():
-        try:
-            os.remove(audio_path)
-        except OSError:
-            pass
-
-    # Delete cover file
+    _remove_file_if_exists(settings.upload_dir_path / upload.filename)
     if upload.cover_file:
-        cover_path = _get_covers_dir() / upload.cover_file
-        if cover_path.exists():
-            try:
-                os.remove(cover_path)
-            except OSError:
-                pass
+        _remove_file_if_exists(_get_covers_dir() / upload.cover_file)
 
     await db.exec(
         delete(UserTrackTrim).where(
