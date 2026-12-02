@@ -10,7 +10,7 @@ import {
     renameUserPlaylist,
 } from "./api.ts";
 import { trackFromRead } from "./music/convert.ts";
-import { createSyncedStore } from "./syncedStore.ts";
+import { createSyncedStore, useSyncedStore } from "./syncedStore.ts";
 import { getTrackKey, snapshotTrack, toTrackRef } from "./track.ts";
 
 export type UserPlaylist = {
@@ -71,6 +71,10 @@ export function clearUserPlaylistsCache() {
 export const subscribePlaylists = store.subscribe;
 
 export const getUserPlaylists = store.get;
+
+export function useUserPlaylists() {
+    return useSyncedStore(store);
+}
 
 export async function createPlaylist(name: string, firstTrack?: Track | Track[]): Promise<UserPlaylist> {
     const initial = Array.isArray(firstTrack) ? firstTrack : firstTrack ? [firstTrack] : [];

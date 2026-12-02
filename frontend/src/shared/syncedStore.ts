@@ -1,4 +1,19 @@
-export function createSyncedStore<T>(createInitial: () => T) {
+import { useSyncExternalStore } from "react";
+
+export type SyncedStore<T> = {
+    get: () => T
+    set: (next: T) => void
+    notify: () => void
+    subscribe: (listener: () => void) => () => void
+    sync: (fetcher: (isStale: () => boolean) => Promise<T | void>) => Promise<void>
+    clear: () => void
+}
+
+export function useSyncedStore<T>(store: SyncedStore<T>): T {
+    return useSyncExternalStore(store.subscribe, store.get);
+}
+
+export function createSyncedStore<T>(createInitial: () => T): SyncedStore<T> {
     const listeners = new Set<() => void>();
     let value: T = createInitial();
     let runningSync: Promise<void> | null = null;
