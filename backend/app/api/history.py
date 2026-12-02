@@ -9,17 +9,13 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import get_current_active_user
-from app.api.music import _get_source_code, _get_user_liked_keys, _yandex_proxy_url
-from app.api.playlists import _resolve_track_snapshot
-from app.core.streaming import create_stream_signature
+from app.core.tracks import build_tracks_from_records, resolve_track_snapshot
 from app.database import get_db
 from app.models.history import UserListeningHistory, UserPlaylistHistory
-from app.models.upload import UserUpload
 from app.models.user import User
 from app.schemas.history import PlaylistPlayRead, PlaylistPlayRequest
-from app.schemas.music import PlaybackInfo, TrackRead
+from app.schemas.music import TrackRead
 from app.schemas.playlist import TrackRef
-from services.music.dto import Service
 
 router = APIRouter(prefix="/api/history", tags=["history"])
 
@@ -43,76 +39,7 @@ async def get_listening_history(
         .limit(limit)
     )
     rows = list((await db.exec(stmt)).all())
-    if not rows:
-        return []
-
-    liked_keys = await _get_user_liked_keys(db, current_user.id)
-
-    local_ids = [int(r.service_id) for r in rows if r.service == Service.LOCAL.value and r.service_id.isdigit()]
-    local_uploads: dict[int, UserUpload] = {}
-    if local_ids:
-        up_res = await db.exec(
-            select(UserUpload).where(
-                UserUpload.user_id == current_user.id,
-                col(UserUpload.id).in_(local_ids),
-            )
-        )
-        local_uploads = {u.id: u for u in up_res.all() if u.id is not None}
-
-    tracks_out: list[TrackRead] = []
-    for row in rows:
-        srv = row.service
-        key = f"{srv}:{row.service_id}"
-        numeric_id = abs(hash(key)) % 10_000_000 + 1
-        source_code = _get_source_code(srv)
-        is_liked = (srv, row.service_id) in liked_keys
-
-        stream_url: str | None = None
-        cover = row.cover or ""
-        title = row.title
-        artist = row.artist
-        duration = row.duration
-
-        if srv == Service.LOCAL.value and row.service_id.isdigit():
-            upload = local_uploads.get(int(row.service_id))
-            if upload and upload.id is not None:
-                sig = create_stream_signature(upload.id, upload.user_id)
-                stream_url = f"/api/uploads/{upload.id}/stream?sig={sig}"
-                cover = upload.cover_template or (f"/api/uploads/{upload.id}/cover" if upload.cover_file else cover)
-                title = upload.title
-                artist = upload.artist
-                duration = upload.duration_seconds
-        elif srv == Service.YANDEX.value:
-            stream_url = _yandex_proxy_url(srv, row.service_id, current_user.id)
-
-        tracks_out.append(
-            TrackRead(
-                id=numeric_id,
-                track_key=key,
-                service=srv,
-                service_id=row.service_id,
-                title=title,
-                artist=artist,
-                artists=[artist] if artist else [],
-                cover=cover,
-                artwork_url=cover or None,
-                duration=duration,
-                duration_ms=duration * 1000,
-                sources=[source_code],
-                source=source_code,
-                is_playable=True,
-                liked=is_liked,
-                direct_audio_url=stream_url,
-                stream_url=stream_url,
-                playback=PlaybackInfo(
-                    kind="direct_url",
-                    ref=stream_url,
-                    direct_audio_url=stream_url,
-                ) if stream_url else None,
-            )
-        )
-
-    return tracks_out
+    return await build_tracks_from_records(db, current_user.id, rows)
 
 
 @router.post("/tracks", status_code=status.HTTP_204_NO_CONTENT)
@@ -123,7 +50,7 @@ async def record_track_play(
 ) -> Response:
     """Record a track play in the user's listening history (deduplicated, capped at 100)."""
     assert current_user.id is not None
-    srv, sid, title, artist, cover, duration = await _resolve_track_snapshot(db, current_user, ref)
+    srv, sid, title, artist, cover, duration = await resolve_track_snapshot(db, current_user, ref)
     now = datetime.now(UTC)
 
     existing_stmt = select(UserListeningHistory).where(

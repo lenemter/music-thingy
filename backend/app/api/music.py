@@ -11,16 +11,19 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
 from app.config import settings
-from app.core.streaming import (
-    create_service_stream_signature,
-    create_stream_signature,
-    verify_service_stream_signature,
+from app.core.streaming import verify_service_stream_signature
+from app.core.tracks import (
+    build_tracks_from_records,
+    get_local_adapter,
+    get_source_code,
+    get_user_adapter,
+    get_user_liked_keys,
+    yandex_proxy_url,
 )
 from app.database import get_db
 from app.models.like import UserLike
 from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
-from app.models.upload import UserUpload
 from app.models.user import User
 from app.schemas.common import (
     SearchTypeSetParam,
@@ -45,25 +48,16 @@ from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
 from services.music.base import BaseMusicAdapter
 from services.music.dto import (
-    SERVICE_CODE_MAP,
     SearchType,
     Service,
     TrackDTO,
+    stable_numeric_id,
 )
-from services.music.local import LocalFilesAdapter, LocalUpload
+from services.music.local import LocalFilesAdapter
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/music", tags=["music"])
-
-
-async def _get_user_liked_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
-    """Return set of (service, service_id) liked by user in local database."""
-    if not user_id:
-        return set()
-    stmt = select(UserLike.service, UserLike.service_id).where(UserLike.user_id == user_id)
-    res = await db.exec(stmt)
-    return {(s, sid) for s, sid in res.all()}
 
 
 async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> set[tuple[str, str]]:
@@ -75,57 +69,6 @@ async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> se
     )
     res = await db.exec(stmt)
     return {(s, sid) for s, sid in res.all()}
-
-
-def _get_source_code(service: Service) -> str:
-    return SERVICE_CODE_MAP.get(service, service.value.upper()[:2])
-
-
-def _yandex_proxy_url(service: Service, service_id: ServiceId, user_id: int | None) -> str | None:
-    if service != Service.YANDEX:
-        return None
-    url = f"/api/music/tracks/{service}/{service_id}/stream"
-    if user_id:
-        sig = create_service_stream_signature(service, service_id, user_id)
-        url = f"{url}?u={user_id}&sig={sig}"
-    return url
-
-
-async def get_user_adapter(
-    db: AsyncSession,
-    user: User | None,
-    service: Service,
-) -> BaseMusicAdapter | None:
-    """Adapter with the user's own credentials (full tracks instead of previews), if the service is linked."""
-    if not user or not user.id:
-        return None
-    if service == Service.LOCAL:
-        return await get_local_adapter(db, user)
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == user.id,
-        UserServiceAccount.service == service,
-    )
-    res = await db.exec(stmt)
-    acc = res.first()
-    if not acc or not acc.is_active or not (acc.token or acc.extra_data):
-        return None
-    return aggregator.create_user_adapter(service, token=acc.token, extra_data=acc.extra_data)
-
-
-async def get_local_adapter(db: AsyncSession, user: User | None) -> LocalFilesAdapter | None:
-    if not user or not user.id:
-        return None
-    res = await db.exec(select(UserUpload).where(UserUpload.user_id == user.id))
-    items = []
-    for u in res.all():
-        sig = create_stream_signature(u.id or 0, u.user_id)
-        cover = u.cover_template or (f"/api/uploads/{u.id}/cover" if u.cover_file else None)
-        items.append(LocalUpload(
-            id=u.id or 0, title=u.title, artist=u.artist,
-            duration_seconds=u.duration_seconds,
-            audio_url=f"/api/uploads/{u.id}/stream?sig={sig}", cover=cover,
-        ))
-    return LocalFilesAdapter(items)
 
 
 async def _sync_track_like(
@@ -226,7 +169,7 @@ async def search_music(
         user_adapters=user_adapters or None,
     )
 
-    liked_keys = await _get_user_liked_keys(db, current_user.id if current_user else None)
+    liked_keys = await get_user_liked_keys(db, current_user.id if current_user else None)
 
     tracks_out: list[TrackRead] = []
     for track_item in agg_result.tracks:
@@ -352,59 +295,13 @@ async def get_my_liked(
         .order_by(UserLike.created_at.desc())  # type: ignore[attr-defined]
     )
     res = await db.exec(stmt)
-    local_likes = res.all()
+    local_likes = list(res.all())
 
-    seen_keys: set[str] = set()
-    merged_tracks: list[TrackRead] = []
-    adapters: dict[Service, BaseMusicAdapter] = {}
-    local_adapter = await get_local_adapter(db, current_user)
-    if local_adapter:
-        adapters[Service.LOCAL] = local_adapter
-
-    for like in local_likes:
-        srv = like.service
-        key = f"{srv}:{like.service_id}"
-        seen_keys.add(key)
-        numeric_id = abs(hash(key)) % 10_000_000 + 1
-        adapter = adapters.get(srv)
-
-        if adapter:
-            t_dto = await aggregator.get_track(srv, like.service_id, adapter=adapter)
-            if t_dto:
-                t_dict = t_dto.to_frontend_dict(numeric_id=numeric_id)
-                t_dict["liked"] = True
-                merged_tracks.append(TrackRead(**t_dict))
-                continue
-
-        source_code = _get_source_code(srv)
-        stream_url = _yandex_proxy_url(srv, like.service_id, current_user.id)
-
-        merged_tracks.append(
-            TrackRead(
-                id=numeric_id,
-                track_key=key,
-                service=like.service,
-                service_id=like.service_id,
-                title=like.title,
-                artist=like.artist,
-                artists=[like.artist] if like.artist else [],
-                cover=like.cover or "",
-                artwork_url=like.cover,
-                duration=like.duration,
-                duration_ms=like.duration * 1000,
-                sources=[source_code],
-                source=source_code,
-                is_playable=True,
-                liked=True,
-                direct_audio_url=stream_url,
-                stream_url=stream_url,
-                playback=PlaybackInfo(
-                    kind="direct_url",
-                    ref=stream_url or "",
-                    direct_audio_url=stream_url,
-                ) if stream_url else None,
-            )
-        )
+    assert current_user.id is not None
+    merged_tracks = await build_tracks_from_records(
+        db, current_user.id, local_likes, force_liked=True
+    )
+    seen_keys: set[str] = {t.track_key for t in merged_tracks}
 
     stmt_acc = select(UserServiceAccount).where(
         UserServiceAccount.user_id == current_user.id,
@@ -487,9 +384,9 @@ async def like_track(
     if t_dto is None and isinstance(user_adapter, LocalFilesAdapter):
         t_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
 
-    source_code = _get_source_code(service)
-    numeric_id = abs(hash(f"{service}:{service_id}")) % 10_000_000 + 1
-    stream_url = _yandex_proxy_url(service, service_id, current_user.id) or (
+    source_code = get_source_code(service)
+    numeric_id = stable_numeric_id(f"{service}:{service_id}")
+    stream_url = yandex_proxy_url(service, service_id, current_user.id) or (
         str(t_dto.direct_audio_url) if t_dto and t_dto.direct_audio_url else None
     )
 
@@ -543,8 +440,8 @@ async def unlike_track(
     user_adapter = await get_user_adapter(db, current_user, service)
     synced = await _sync_track_like(db, current_user, service, service_id, liked=False, adapter=user_adapter)
 
-    source_code = _get_source_code(service)
-    numeric_id = abs(hash(f"{service}:{service_id}")) % 10_000_000 + 1
+    source_code = get_source_code(service)
+    numeric_id = stable_numeric_id(f"{service}:{service_id}")
 
     return LikeResponse(
         id=numeric_id,
@@ -583,12 +480,12 @@ async def get_track(
         )
 
     t_dict = track_dto.to_frontend_dict()
-    liked_keys = await _get_user_liked_keys(db, current_user.id if current_user else None)
+    liked_keys = await get_user_liked_keys(db, current_user.id if current_user else None)
     if (track_dto.service.value, track_dto.service_id) in liked_keys:
         t_dict["liked"] = True
     if track_dto.direct_audio_url and track_dto.service == Service.YANDEX:
         # Yandex CDN blocks browser origins (CORS 403 Forbidden). Route through stream proxy.
-        stream_url = _yandex_proxy_url(
+        stream_url = yandex_proxy_url(
             track_dto.service,
             track_dto.service_id,
             current_user.id if current_user else None,
@@ -737,7 +634,7 @@ async def get_album(
             detail=f"Album '{service_id}' on service '{service}' not found",
         )
     a_dict = alb_dto.to_frontend_dict()
-    liked_keys = await _get_user_liked_keys(db, current_user.id if current_user else None)
+    liked_keys = await get_user_liked_keys(db, current_user.id if current_user else None)
     if a_dict.get("tracks") and liked_keys:
         for tr in a_dict["tracks"]:
             if (tr.get("service", "").lower(), str(tr.get("service_id", ""))) in liked_keys:
@@ -781,7 +678,7 @@ async def get_playlist(
             detail=f"Playlist '{service_id}' on service '{service}' not found",
         )
     p_dict = pl_dto.to_frontend_dict()
-    liked_keys = await _get_user_liked_keys(db, current_user.id if current_user else None)
+    liked_keys = await get_user_liked_keys(db, current_user.id if current_user else None)
     if p_dict.get("tracks") and liked_keys:
         for tr in p_dict["tracks"]:
             if (tr.get("service", "").lower(), str(tr.get("service_id", ""))) in liked_keys:
