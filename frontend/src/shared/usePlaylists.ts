@@ -30,7 +30,8 @@ type LibraryPlaylistBase = {
 }
 
 export type LibraryPlaylist = LibraryPlaylistBase & (
-    | { kind: "liked" | "user" }
+    | { kind: "liked" }
+    | { kind: "user"; playlistId: string }
     | { kind: "service"; service: ServiceId; serviceId: string }
 )
 
@@ -194,6 +195,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             result.push({
                 id: "user:" + playlist.id,
                 kind: "user",
+                playlistId: playlist.id,
                 name: playlist.name,
                 subtitle: tracks.length > 0 ? "Ваш плейлист " + describeTracks(tracks) : "Ваш плейлист пока пустой",
                 tracks: tracks,

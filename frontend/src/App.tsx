@@ -251,7 +251,9 @@ function App() {
             throw new Error("Плейлист «" + taken.name + "» уже есть — придумайте другое название");
         }
         if (nameModal?.mode === "rename") {
-            await renamePlaylist(nameModal.playlist.id.slice("user:".length), name);
+            if (nameModal.playlist.kind === "user") {
+                await renamePlaylist(nameModal.playlist.playlistId, name);
+            }
             return;
         }
         const created = await createPlaylist(name, nameModal?.track);
@@ -261,6 +263,9 @@ function App() {
     }
 
     async function handleDeletePlaylist(playlist: LibraryPlaylist) {
+        if (playlist.kind !== "user") {
+            return;
+        }
         const isConfirmed = await confirmAction({
             title: "Удалить плейлист «" + playlist.name + "»?",
             text: playlist.tracksCount > 0
@@ -274,7 +279,7 @@ function App() {
             return;
         }
         try {
-            await deletePlaylist(playlist.id.slice("user:".length));
+            await deletePlaylist(playlist.playlistId);
             navigate({ page: "library", playlistId: null, query: "" }, true);
         } catch (err) {
             showToast(err instanceof Error ? err.message : "Не удалось удалить плейлист");

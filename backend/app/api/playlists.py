@@ -18,6 +18,7 @@ from app.api.music import (
 )
 from app.core.streaming import create_stream_signature
 from app.database import get_db
+from app.models.history import UserPlaylistHistory
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
 from app.models.upload import UserUpload
 from app.models.user import User
@@ -285,6 +286,12 @@ async def delete_playlist(
     assert current_user.id is not None
     playlist = await _get_owned_playlist(db, current_user.id, playlist_id)
     await db.exec(delete(UserPlaylistTrack).where(col(UserPlaylistTrack.playlist_id) == playlist_id))
+    await db.exec(
+        delete(UserPlaylistHistory).where(
+            col(UserPlaylistHistory.user_id) == current_user.id,
+            col(UserPlaylistHistory.playlist_key) == f"user:{playlist_id}",
+        )
+    )
     await db.delete(playlist)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

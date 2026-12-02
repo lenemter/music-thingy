@@ -65,10 +65,19 @@ def test_create_list_rename_delete_playlist(client: TestClient):
     assert rename_res.status_code == 200
     assert rename_res.json()["name"] == "Дневные поездки"
 
+    # Record playlist play in history, then delete playlist and verify history cleanup
+    play_res = client.post(
+        "/api/history/playlists",
+        headers=headers,
+        json={"playlist_id": f"user:{pl['id']}"},
+    )
+    assert play_res.status_code == 200
+
     # Delete playlist
     del_res = client.delete(f"/api/playlists/{pl['id']}", headers=headers)
     assert del_res.status_code == 204
     assert client.get("/api/playlists", headers=headers).json() == []
+    assert client.get("/api/history/playlists", headers=headers).json() == []
 
 
 def test_playlist_name_uniqueness_and_reserved(client: TestClient):

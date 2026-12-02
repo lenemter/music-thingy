@@ -163,7 +163,7 @@ function PlaylistView(props: PlaylistViewProps) {
                             onUnavailableClick={onOpenSources}
                             onRemove={playlist.kind === "user"
                                 ? (item) => {
-                                    removeTrackFromPlaylist(playlist.id.slice("user:".length), item).catch((err) => {
+                                    removeTrackFromPlaylist(playlist.playlistId, item).catch((err) => {
                                         showToast(err instanceof Error ? err.message : "Не удалось убрать трек");
                                     });
                                 }
