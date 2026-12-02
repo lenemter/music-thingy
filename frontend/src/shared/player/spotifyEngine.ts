@@ -194,7 +194,17 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
     let lastPos = 0;
     let lastDuration = 0;
     let endedFired = false;
+    let pendingStartMs = 0;
     let resolveAudioReady: (() => void) | null = null;
+    let cmdQueue: Promise<void> = Promise.resolve();
+
+    function enqueueCmd(fn: () => Promise<void> | undefined) {
+        cmdQueue = cmdQueue.then(async () => {
+            if (!isDestroyed) {
+                await fn()?.catch(() => {});
+            }
+        });
+    }
 
     const previousUri = lastSharedUri;
 
@@ -249,7 +259,7 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
         },
     };
 
-    async function startTrackOnDevice() {
+    async function startTrackOnDevice(positionMs = 0) {
         if (!deviceId || !targetUri || isStarting || isDestroyed) {
             return;
         }
@@ -271,6 +281,8 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
             hasStartedTrack = true;
             lastSharedUri = targetUri;
             endedFired = false;
+            wasPlaying = false;
+            lastPos = positionMs;
 
             const audioReadyPromise = explicitlyPaused
                 ? Promise.resolve()
@@ -288,6 +300,10 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
                       resolveAudioReady = finish;
                   });
 
+            const playBody = positionMs > 0
+                ? { uris: [targetUri], position_ms: positionMs }
+                : { uris: [targetUri] };
+
             const retryDelays = [500, 1000];
             let res: Response | null = null;
             for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
@@ -303,7 +319,7 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
                             "Authorization": `Bearer ${token}`,
                             "Content-Type": "application/json",
                         },
-                        body: JSON.stringify({ uris: [targetUri] }),
+                        body: JSON.stringify(playBody),
                     },
                 );
                 if (res.status !== 404 || attempt === retryDelays.length) {
@@ -383,24 +399,29 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
         },
         play() {
             explicitlyPaused = false;
-            if (!hasStartedTrack) {
+            if (!hasStartedTrack || endedFired) {
                 if (deviceId) {
-                    void startTrackOnDevice();
+                    const startMs = pendingStartMs;
+                    pendingStartMs = 0;
+                    void startTrackOnDevice(startMs);
                 }
                 return;
             }
-            void player?.resume().catch(() => {});
+            enqueueCmd(() => (explicitlyPaused ? undefined : player?.resume()));
         },
         pause() {
             explicitlyPaused = true;
             if (hasStartedTrack) {
-                void player?.pause().catch(() => {});
+                enqueueCmd(() => (explicitlyPaused ? player?.pause() : undefined));
             }
         },
         seek(seconds) {
-            if (hasStartedTrack) {
-                void player?.seek(Math.max(0, Math.round(seconds * 1000))).catch(() => {});
+            const ms = Math.max(0, Math.round(seconds * 1000));
+            if (!hasStartedTrack || endedFired) {
+                pendingStartMs = ms;
+                return;
             }
+            enqueueCmd(() => player?.seek(ms));
         },
         setVolume(newVolume) {
             volume = newVolume;
