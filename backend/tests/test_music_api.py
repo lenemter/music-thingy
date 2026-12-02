@@ -423,7 +423,7 @@ def test_yandex_stream_signed_url_flow(client: TestClient):
     password = "SecurePassword123!"
     client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "Streamer"})
     token_resp = client.post("/api/auth/token", json={"email": email, "password": password})
-    token = token_resp.json()["access"]
+    token = token_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     # 2. Get track metadata as authenticated user
@@ -459,7 +459,7 @@ def test_like_and_unlike_track_flow(client: TestClient):
     password = "SecurePassword123!"
     client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "Liker"})
     token_resp = client.post("/api/auth/token", json={"email": email, "password": password})
-    token = token_resp.json()["access"]
+    token = token_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     # 2. Like track
@@ -516,7 +516,7 @@ def test_like_track_service_sync(client: TestClient):
     password = "SecurePassword123!"
     client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "Syncer"})
     token_resp = client.post("/api/auth/token", json={"email": email, "password": password})
-    token = token_resp.json()["access"]
+    token = token_resp.json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     # Connect Yandex service
@@ -572,7 +572,7 @@ def test_me_playlists_and_favorites_parallel_with_timeout_and_errors(client: Tes
     email = "parallel_user@example.com"
     password = "SecurePassword123!"
     client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "Parallel"})
-    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access"]
+    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     mock_ym_client = MagicMock()
@@ -636,7 +636,7 @@ def test_hide_and_unhide_service_playlist(client: TestClient):
     email = "hidden_pls_user@example.com"
     password = "SecurePassword123!"
     client.post("/api/auth/register", json={"email": email, "password": password, "display_name": "HideUser"})
-    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access"]
+    token = client.post("/api/auth/token", json={"email": email, "password": password}).json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     mock_ym_client = MagicMock()
