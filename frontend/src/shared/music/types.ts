@@ -140,3 +140,8 @@ export type UserPlaylistRead = {
     created_at: string
     updated_at: string
 }
+
+export type PlaylistPlayRead = {
+    playlist_id: string
+    played_at: string
+}

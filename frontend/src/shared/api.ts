@@ -5,6 +5,7 @@ import type {
     MyFavoritesResponse,
     MyPlaylistsResponse,
     PlaybackInfo,
+    PlaylistPlayRead,
     PlaylistRead,
     ServiceConnection,
     ServiceItem,
@@ -458,4 +459,22 @@ export async function removeTrackFromUserPlaylist(playlistId: string, service: s
     return requestJson(`/api/playlists/${encodeURIComponent(playlistId)}/tracks/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
         method: "DELETE",
     });
+}
+
+// ================= HISTORY =================
+
+export async function fetchListeningHistory(offset = 0, limit = 100): Promise<TrackRead[]> {
+    return requestJson(`/api/history/tracks?offset=${offset}&limit=${limit}`);
+}
+
+export async function recordTrackPlay(track: TrackRef): Promise<void> {
+    await postJson("/api/history/tracks", track);
+}
+
+export async function fetchPlaylistPlays(): Promise<PlaylistPlayRead[]> {
+    return requestJson("/api/history/playlists");
+}
+
+export async function recordPlaylistPlay(playlistId: string): Promise<PlaylistPlayRead> {
+    return postJson("/api/history/playlists", { playlist_id: playlistId });
 }

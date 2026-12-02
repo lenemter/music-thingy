@@ -3,7 +3,7 @@ import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./
 import { syncLikes } from "./likesSync.ts";
 import { clearLikedCache, getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
 import { clearUserPlaylistsCache, getUserPlaylists, subscribePlaylists, syncUserPlaylists } from "./playlists.ts";
-import { getHistory, getPlaylistPlays, subscribeHistory } from "./history.ts";
+import { clearHistoryCache, getHistory, getPlaylistPlays, subscribeHistory, syncHistory } from "./history.ts";
 import { seededShuffle } from "./waveStream.ts";
 import { trackFromFile } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
@@ -121,6 +121,14 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             syncUserPlaylists();
         } else {
             clearUserPlaylistsCache();
+        }
+    }, [email]);
+
+    useEffect(() => {
+        if (email) {
+            syncHistory();
+        } else {
+            clearHistoryCache();
         }
     }, [email]);
 
