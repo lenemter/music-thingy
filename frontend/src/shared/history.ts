@@ -1,6 +1,6 @@
 import type { Track } from "./types.ts";
 import { loadUser } from "./api.ts";
-import { getTrackKey } from "./favorites.ts";
+import { getTrackKey, snapshotTrack } from "./track.ts";
 
 type HistoryEntry = {
     key: string
@@ -54,13 +54,7 @@ export function addToHistory(track: Track) {
     }
     const key = getTrackKey(track);
     const entries = read<HistoryEntry[]>(HISTORY_KEY, []).filter((entry) => entry.key !== key);
-    const snapshot: Track = { ...track };
-    delete snapshot.liked;
-    delete snapshot.unavailable;
-    if (track.service === "local") {
-        delete snapshot.audioUrl;
-    }
-    write(HISTORY_KEY, [{ key, track: snapshot, playedAt: Date.now() }, ...entries].slice(0, MAX_HISTORY));
+    write(HISTORY_KEY, [{ key, track: snapshotTrack(track), playedAt: Date.now() }, ...entries].slice(0, MAX_HISTORY));
 }
 
 export function getPlaylistPlays(): Record<string, number> {

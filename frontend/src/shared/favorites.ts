@@ -1,6 +1,9 @@
 import type { Track } from "./types.ts";
 import { likeTrack, unlikeTrack } from "./api.ts";
 import { createSyncedStore } from "./syncedStore.ts";
+import { getTrackKey, persistableCover, snapshotTrack } from "./track.ts";
+
+export { getTrackKey };
 
 type LikedEntry = {
     key: string
@@ -15,21 +18,12 @@ type LikesState = {
 
 const store = createSyncedStore<LikesState>(() => ({ entries: [], hiddenKeys: new Set() }));
 
-export function getTrackKey(track: Track) {
-    return track.service && track.serviceId ? track.service + ":" + track.serviceId : track.id;
-}
-
 function getLikeKey(service: string, serviceId: string) {
     return service + ":" + serviceId;
 }
 
 function snapshot(track: Track): Track {
-    const copy: Track = { ...track, liked: true };
-    delete copy.unavailable;
-    if (track.service === "local") {
-        delete copy.audioUrl;
-    }
-    return copy;
+    return { ...snapshotTrack(track), liked: true };
 }
 
 export const subscribeLikes = store.subscribe;
@@ -80,8 +74,7 @@ export function clearLikedCache() {
 }
 
 function likeInfo(track: Track) {
-    const cover = track.cover && !track.cover.startsWith("data:") && !track.cover.startsWith("blob:") ? track.cover : undefined;
-    return { title: track.title, artist: track.artist, cover, duration: track.duration };
+    return { title: track.title, artist: track.artist, cover: persistableCover(track.cover), duration: track.duration };
 }
 
 export async function sendLike(track: Track) {

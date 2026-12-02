@@ -1,5 +1,6 @@
 import type { Track } from "../types.ts";
 import { loadUser } from "../api.ts";
+import { getTrackKey } from "../track.ts";
 
 export type Trim = {
     start: number
@@ -10,10 +11,6 @@ export const MIN_TRIM_LENGTH = 3;
 
 function storageKey() {
     return "signal-trims:" + (loadUser()?.email ?? "guest");
-}
-
-function trackKey(track: Track) {
-    return track.service && track.serviceId ? track.service + ":" + track.serviceId : track.id;
 }
 
 function readAll(): Record<string, Trim> {
@@ -29,13 +26,13 @@ export function getTrim(track: Track | undefined): Trim | null {
     if (!track) {
         return null;
     }
-    const trim = readAll()[trackKey(track)];
+    const trim = readAll()[getTrackKey(track)];
     return trim && trim.end > trim.start ? trim : null;
 }
 
 export function saveTrim(track: Track, start: number, end: number, duration: number) {
     const all = readAll();
-    const key = trackKey(track);
+    const key = getTrackKey(track);
     if (start <= 0.5 && end >= duration - 0.5) {
         delete all[key];
     } else {

@@ -1,5 +1,6 @@
 import type { Track } from "../types.ts";
 import { loadUser } from "../api.ts";
+import { snapshotTrack } from "../track.ts";
 
 export type PlayerSession = {
     queue: Track[]
@@ -11,16 +12,6 @@ const KEEP_AROUND = 3;
 
 function storageKey() {
     return "signal-player-session:" + (loadUser()?.email ?? "guest");
-}
-
-function clean(track: Track): Track {
-    const copy: Track = { ...track };
-    delete copy.liked;
-    delete copy.unavailable;
-    if (track.service === "local") {
-        delete copy.audioUrl;
-    }
-    return copy;
 }
 
 export function loadSession(): PlayerSession | null {
@@ -41,7 +32,7 @@ export function saveSession(queue: Track[], index: number, waveSeed?: string) {
         return;
     }
     const start = Math.max(0, index - KEEP_AROUND);
-    const windowed = queue.slice(start, index + KEEP_AROUND + 1).map(clean);
+    const windowed = queue.slice(start, index + KEEP_AROUND + 1).map((track) => snapshotTrack(track));
     try {
         localStorage.setItem(storageKey(), JSON.stringify({ queue: windowed, index: index - start, waveSeed }));
     } catch {

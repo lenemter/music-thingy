@@ -10,8 +10,8 @@ import {
     renameUserPlaylist,
 } from "./api.ts";
 import { trackFromRead } from "./music/convert.ts";
-import { getTrackKey } from "./favorites.ts";
 import { createSyncedStore } from "./syncedStore.ts";
+import { getTrackKey, persistableCover, snapshotTrack } from "./track.ts";
 
 export type UserPlaylist = {
     id: string
@@ -26,29 +26,16 @@ const MAX_PAGES = 10;
 const store = createSyncedStore<UserPlaylist[]>(() => []);
 const addListeners = new Set<(track: Track) => void>();
 
-function snapshot(track: Track): Track {
-    const copy: Track = { ...track };
-    delete copy.liked;
-    delete copy.unavailable;
-    if (track.service === "local") {
-        delete copy.audioUrl;
-    }
-    return copy;
-}
-
 function trackToRef(track: Track): TrackRef {
     if (!track.service || !track.serviceId) {
         throw new Error("Трек нельзя сохранить в плейлист");
     }
-    const cover = track.cover && !track.cover.startsWith("data:") && !track.cover.startsWith("blob:")
-        ? track.cover
-        : undefined;
     return {
         service: track.service,
         service_id: track.serviceId,
         title: track.title,
         artist: track.artist,
-        cover,
+        cover: persistableCover(track.cover),
         duration: track.duration,
     };
 }
@@ -74,7 +61,7 @@ async function fetchAllPlaylists(): Promise<UserPlaylist[]> {
     return list.map((item, index) => ({
         id: String(item.id),
         name: item.name,
-        tracks: tracksList[index].map(snapshot),
+        tracks: tracksList[index].map((track) => snapshotTrack(track)),
         createdAt: Date.parse(item.created_at) || Date.now(),
     }));
 }
@@ -107,7 +94,7 @@ export async function createPlaylist(name: string, firstTrack?: Track | Track[])
     const playlist: UserPlaylist = {
         id: String(created.id),
         name: created.name,
-        tracks: uniqueInitial.map(snapshot),
+        tracks: uniqueInitial.map((track) => snapshotTrack(track)),
         createdAt: Date.parse(created.created_at) || Date.now(),
     };
     store.set([playlist, ...store.get()]);
@@ -138,7 +125,7 @@ export async function addTrackToPlaylist(id: string, track: Track): Promise<void
 
     const ref = trackToRef(track);
     store.set(before.map((item) =>
-        item.id === id ? { ...item, tracks: [...item.tracks, snapshot(track)] } : item,
+        item.id === id ? { ...item, tracks: [...item.tracks, snapshotTrack(track)] } : item,
     ));
 
     try {
