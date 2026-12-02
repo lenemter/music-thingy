@@ -583,13 +583,17 @@ async def stream_track_audio(
     if range_header:
         headers["Range"] = range_header
 
-    client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    shared_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
+    client = shared_client or httpx.AsyncClient(timeout=30.0, follow_redirects=True)
+    owns_client = shared_client is None
+
     req = client.build_request("GET", audio_url, headers=headers)
     r = await client.send(req, stream=True)
 
     if r.status_code >= 400:
         await r.aclose()
-        await client.aclose()
+        if owns_client:
+            await client.aclose()
         raise HTTPException(
             status_code=r.status_code,
             detail="Failed to stream audio from provider CDN",
@@ -601,7 +605,8 @@ async def stream_track_audio(
                 yield chunk
         finally:
             await r.aclose()
-            await client.aclose()
+            if owns_client:
+                await client.aclose()
 
     resp_headers = {
         "Accept-Ranges": "bytes",
