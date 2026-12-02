@@ -22,7 +22,12 @@ from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.upload import UserUpload
 from app.models.user import User
-from app.schemas.common import ServiceId, ServiceName
+from app.schemas.common import (
+    SearchTypeSetParam,
+    ServiceId,
+    ServiceListParam,
+    ServiceName,
+)
 from app.schemas.music import (
     AlbumRead,
     ArtistRead,
@@ -40,7 +45,6 @@ from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
 from services.music.base import BaseMusicAdapter
 from services.music.dto import (
-    CODE_TO_SERVICE_MAP,
     SERVICE_CODE_MAP,
     SearchType,
     Service,
@@ -73,17 +77,16 @@ async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> se
     return {(s, sid) for s, sid in res.all()}
 
 
-def _get_source_code(service: str) -> str:
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower(), CODE_TO_SERVICE_MAP.get(service))
-    return SERVICE_CODE_MAP.get(s_enum, service.upper()[:2]) if s_enum else service.upper()[:2]
+def _get_source_code(service: Service) -> str:
+    return SERVICE_CODE_MAP.get(service, service.value.upper()[:2])
 
 
-def _yandex_proxy_url(service: str, service_id: str, user_id: int | None) -> str | None:
-    if service.lower() != Service.YANDEX.value:
+def _yandex_proxy_url(service: Service, service_id: ServiceId, user_id: int | None) -> str | None:
+    if service != Service.YANDEX:
         return None
-    url = f"/api/music/tracks/{service.lower()}/{service_id}/stream"
+    url = f"/api/music/tracks/{service}/{service_id}/stream"
     if user_id:
-        sig = create_service_stream_signature(service.lower(), service_id, user_id)
+        sig = create_service_stream_signature(service, service_id, user_id)
         url = f"{url}?u={user_id}&sig={sig}"
     return url
 
@@ -91,23 +94,22 @@ def _yandex_proxy_url(service: str, service_id: str, user_id: int | None) -> str
 async def get_user_adapter(
     db: AsyncSession,
     user: User | None,
-    service: str,
+    service: Service,
 ) -> BaseMusicAdapter | None:
     """Adapter with the user's own credentials (full tracks instead of previews), if the service is linked."""
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower(), CODE_TO_SERVICE_MAP.get(service))
-    if not user or not user.id or not s_enum:
+    if not user or not user.id:
         return None
-    if s_enum == Service.LOCAL:
+    if service == Service.LOCAL:
         return await get_local_adapter(db, user)
     stmt = select(UserServiceAccount).where(
         UserServiceAccount.user_id == user.id,
-        UserServiceAccount.service == s_enum.value,
+        UserServiceAccount.service == service,
     )
     res = await db.exec(stmt)
     acc = res.first()
     if not acc or not acc.is_active or not (acc.token or acc.extra_data):
         return None
-    return aggregator.create_user_adapter(s_enum, token=acc.token, extra_data=acc.extra_data)
+    return aggregator.create_user_adapter(service, token=acc.token, extra_data=acc.extra_data)
 
 
 async def get_local_adapter(db: AsyncSession, user: User | None) -> LocalFilesAdapter | None:
@@ -129,17 +131,14 @@ async def get_local_adapter(db: AsyncSession, user: User | None) -> LocalFilesAd
 async def _sync_track_like(
     db: AsyncSession,
     user: User,
-    service: str,
-    service_id: str,
+    service: Service,
+    service_id: ServiceId,
     liked: bool,
     adapter: BaseMusicAdapter | None = None,
 ) -> bool:
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower(), CODE_TO_SERVICE_MAP.get(service))
-    if not s_enum:
-        return False
     if isinstance(adapter, LocalFilesAdapter):
         return await aggregator.set_track_like(
-            service=s_enum,
+            service=service,
             service_id=service_id,
             liked=liked,
             adapter=adapter,
@@ -148,7 +147,7 @@ async def _sync_track_like(
         return False
     stmt_acc = select(UserServiceAccount).where(
         UserServiceAccount.user_id == user.id,
-        UserServiceAccount.service == s_enum.value,
+        UserServiceAccount.service == service,
         UserServiceAccount.is_active == True,
     )
     res_acc = await db.exec(stmt_acc)
@@ -156,7 +155,7 @@ async def _sync_track_like(
     if not acc or not (acc.token or acc.extra_data):
         return False
     return await aggregator.set_track_like(
-        service=s_enum,
+        service=service,
         service_id=service_id,
         liked=liked,
         token=acc.token,
@@ -176,8 +175,14 @@ async def list_music_services() -> list[ServiceStatusRead]:
 async def search_music(
     db: Annotated[AsyncSession, Depends(get_db)],
     q: str = Query(..., min_length=1, description="Search query string"),
-    services: str | None = Query(None, description="Comma-separated services: yandex,youtube,vk,spotify,soundcloud"),
-    types: str | None = Query("track,album", description="Comma-separated types: track,album,artist,playlist"),
+    services: Annotated[
+        ServiceListParam,
+        Query(description="Comma-separated services: yandex,youtube,vk,spotify,soundcloud"),
+    ] = None,
+    types: Annotated[
+        SearchTypeSetParam,
+        Query(description="Comma-separated types: track,album,artist,playlist"),
+    ] = frozenset({SearchType.TRACK, SearchType.ALBUM}),
     limit: int = Query(
         settings.DEFAULT_SEARCH_LIMIT,
         ge=1,
@@ -187,7 +192,7 @@ async def search_music(
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> MusicSearchResponse:
     """Search for tracks, albums, artists, and playlists across enabled music services."""
-    target_services: list[str] = []
+    target_services: list[Service] = list(services) if services else []
     user_adapters: dict[Service, BaseMusicAdapter] = {}
 
     if current_user and current_user.id:
@@ -206,36 +211,17 @@ async def search_music(
             # Filter default services to those active in user settings
             target_services = [acc.service for acc in user_accounts.values() if acc.is_active]
 
-    if services:
-        target_services = [s.strip() for s in services.split(",") if s.strip()]
-
-    # Parse search types
-    search_types: set[SearchType] = set()
-    if types:
-        for t in types.split(","):
-            t_clean = t.strip().lower()
-            if t_clean in ("track", "tracks"):
-                search_types.add(SearchType.TRACK)
-            elif t_clean in ("album", "albums"):
-                search_types.add(SearchType.ALBUM)
-            elif t_clean in ("artist", "artists"):
-                search_types.add(SearchType.ARTIST)
-            elif t_clean in ("playlist", "playlists"):
-                search_types.add(SearchType.PLAYLIST)
-    if not search_types:
-        search_types = {SearchType.TRACK}
-
     local_adapter = await get_local_adapter(db, current_user)
     if local_adapter:
         user_adapters[Service.LOCAL] = local_adapter
         if target_services and not services:
-            target_services.append("local")
+            target_services.append(Service.LOCAL)
 
     # Query music services via aggregator
     agg_result = await aggregator.search(
         query=q,
         services=target_services or None,
-        types=frozenset(search_types),
+        types=types,
         limit_per_service=limit,
         user_adapters=user_adapters or None,
     )
@@ -582,8 +568,8 @@ async def unlike_track(
 
 @router.get("/tracks/{service}/{service_id}", response_model=TrackRead)
 async def get_track(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> TrackRead:
@@ -603,7 +589,7 @@ async def get_track(
     if track_dto.direct_audio_url and track_dto.service == Service.YANDEX:
         # Yandex CDN blocks browser origins (CORS 403 Forbidden). Route through stream proxy.
         stream_url = _yandex_proxy_url(
-            track_dto.service.value,
+            track_dto.service,
             track_dto.service_id,
             current_user.id if current_user else None,
         )
@@ -617,8 +603,8 @@ async def get_track(
 
 @router.get("/playback/{service}/{service_id}", response_model=PlaybackInfo)
 async def get_playback_info(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> PlaybackInfo:
@@ -627,16 +613,15 @@ async def get_playback_info(
     track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
     if not track_dto:
         # Fallback ref based on known service format if track metadata cannot be resolved
-        s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
-        if s_enum == Service.YOUTUBE:
+        if service == Service.YOUTUBE:
             return PlaybackInfo(kind="youtube_iframe", ref=service_id)
-        elif s_enum == Service.SOUNDCLOUD:
+        elif service == Service.SOUNDCLOUD:
             return PlaybackInfo(kind="soundcloud_widget", ref=f"https://soundcloud.com/track/{service_id}")
-        elif s_enum == Service.SPOTIFY:
+        elif service == Service.SPOTIFY:
             return PlaybackInfo(kind="spotify_sdk", ref=f"spotify:track:{service_id}")
-        elif s_enum == Service.YANDEX:
+        elif service == Service.YANDEX:
             return PlaybackInfo(kind="yandex_iframe", ref=service_id)
-        elif s_enum == Service.VK:
+        elif service == Service.VK:
             return PlaybackInfo(kind="direct_url", ref=service_id)
 
         raise HTTPException(
@@ -666,8 +651,8 @@ async def get_playback_info(
 
 @router.get("/tracks/{service}/{service_id}/stream")
 async def stream_track_audio(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     redirect: bool = Query(False, description="Redirect directly to CDN audio URL"),
@@ -739,8 +724,8 @@ async def stream_track_audio(
 
 @router.get("/albums/{service}/{service_id}", response_model=AlbumRead)
 async def get_album(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> AlbumRead:
@@ -761,7 +746,7 @@ async def get_album(
 
 
 @router.get("/artists/{service}/{service_id}", response_model=ArtistRead)
-async def get_artist(service: str, service_id: str) -> ArtistRead:
+async def get_artist(service: ServiceName, service_id: ServiceId) -> ArtistRead:
     """Retrieve artist profile and details by service and artist ID."""
     art_dto = await aggregator.get_artist(service, service_id)
     if not art_dto:
@@ -782,8 +767,8 @@ async def get_artist(service: str, service_id: str) -> ArtistRead:
 
 @router.get("/playlists/{service}/{service_id}", response_model=PlaylistRead)
 async def get_playlist(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> PlaylistRead:
@@ -806,52 +791,40 @@ async def get_playlist(
 
 @router.post("/playlists/{service}/{service_id}/hide", status_code=status.HTTP_204_NO_CONTENT)
 async def hide_service_playlist(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     """Hide an external service playlist from the user's visible library."""
-    s_enum = CODE_TO_SERVICE_MAP.get(service.lower())
-    if not s_enum:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown service: {service}",
-        )
     if current_user.id is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
     stmt = select(HiddenServicePlaylist).where(
         HiddenServicePlaylist.user_id == current_user.id,
-        HiddenServicePlaylist.service == s_enum,
+        HiddenServicePlaylist.service == service,
         HiddenServicePlaylist.service_id == service_id,
     )
     res = await db.exec(stmt)
     if not res.first():
-        db.add(HiddenServicePlaylist(user_id=current_user.id, service=s_enum, service_id=service_id))
+        db.add(HiddenServicePlaylist(user_id=current_user.id, service=service, service_id=service_id))
         await db.commit()
 
 
 @router.delete("/playlists/{service}/{service_id}/hide", status_code=status.HTTP_204_NO_CONTENT)
 async def unhide_service_playlist(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
     """Unhide a previously hidden external service playlist."""
-    srv = service.lower()
-    if srv not in CODE_TO_SERVICE_MAP:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown service: {service}",
-        )
     if current_user.id is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized")
 
     stmt = select(HiddenServicePlaylist).where(
         HiddenServicePlaylist.user_id == current_user.id,
-        HiddenServicePlaylist.service == srv,
+        HiddenServicePlaylist.service == service,
         HiddenServicePlaylist.service_id == service_id,
     )
     res = await db.exec(stmt)

@@ -9,7 +9,6 @@ from app.config import settings
 
 from .base import AdapterError, BaseMusicAdapter
 from .dto import (
-    CODE_TO_SERVICE_MAP,
     SERVICE_CODE_MAP,
     AlbumDTO,
     ArtistDTO,
@@ -47,7 +46,7 @@ _R = TypeVar("_R")
 
 class ServiceCredentials(Protocol):
     @property
-    def service(self) -> str: ...
+    def service(self) -> Service: ...
     token: str | None
     extra_data: str | None
     account_id: str | None
@@ -97,15 +96,10 @@ class MusicAggregator:
         if service in self._adapters:
             del self._adapters[service]
 
-    def get_adapter(self, service: Service | str) -> BaseMusicAdapter | None:
-        if isinstance(service, str):
-            resolved = CODE_TO_SERVICE_MAP.get(service.lower(), CODE_TO_SERVICE_MAP.get(service))
-            if not resolved:
-                return None
-            service = resolved
+    def get_adapter(self, service: Service) -> BaseMusicAdapter | None:
         return self._adapters.get(service)
 
-    def is_service_online(self, service: Service | str) -> bool:
+    def is_service_online(self, service: Service) -> bool:
         return self.get_adapter(service) is not None
 
     def get_services_status(self, enabled_services: set[str] | None = None) -> list[dict[str, Any]]:
@@ -136,22 +130,18 @@ class MusicAggregator:
 
     def create_user_adapter(
         self,
-        service: Service | str,
+        service: Service,
         token: str | None = None,
         extra_data: str | None = None,
     ) -> BaseMusicAdapter | None:
         """Creates or returns an adapter instance configured with the user's specific credentials."""
-        srv = service if isinstance(service, Service) else CODE_TO_SERVICE_MAP.get(str(service).lower())
-        if not srv:
-            return None
-
-        adapter_cls = self.ADAPTER_CLASSES.get(srv)
+        adapter_cls = self.ADAPTER_CLASSES.get(service)
         if adapter_cls:
             user_adapter = adapter_cls.create_from_credentials(token=token, extra_data=extra_data)
             if user_adapter:
                 return user_adapter
 
-        return self.get_adapter(srv)
+        return self.get_adapter(service)
 
     async def _gather_with_timeout(
         self,
@@ -190,9 +180,6 @@ class MusicAggregator:
         limit: int = 50,
     ) -> tuple[list[PlaylistDTO], list[ServiceErrorDTO]]:
         """Fetch playlists concurrently across all given user service accounts."""
-        def _resolve_srv(acc: ServiceCredentials) -> Service:
-            return CODE_TO_SERVICE_MAP.get(acc.service.lower(), Service.YANDEX)
-
         async def _fetch(acc: ServiceCredentials) -> tuple[list[PlaylistDTO], ServiceErrorDTO | None]:
             items = await self.get_user_playlists(
                 service=acc.service,
@@ -206,7 +193,7 @@ class MusicAggregator:
         results = await self._gather_with_timeout(
             accounts,
             _fetch,
-            _resolve_srv,
+            lambda acc: acc.service,
             lambda srv, kind, msg: ([], ServiceErrorDTO(service=srv, kind=kind, message=msg)),
             "get_user_playlists",
         )
@@ -224,9 +211,6 @@ class MusicAggregator:
         limit: int = 50,
     ) -> tuple[list[TrackDTO], list[ServiceErrorDTO]]:
         """Fetch favorite tracks concurrently across all given user service accounts."""
-        def _resolve_srv(acc: ServiceCredentials) -> Service:
-            return CODE_TO_SERVICE_MAP.get(acc.service.lower(), Service.YANDEX)
-
         async def _fetch(acc: ServiceCredentials) -> tuple[list[TrackDTO], ServiceErrorDTO | None]:
             items = await self.get_user_favorites(
                 service=acc.service,
@@ -240,7 +224,7 @@ class MusicAggregator:
         results = await self._gather_with_timeout(
             accounts,
             _fetch,
-            _resolve_srv,
+            lambda acc: acc.service,
             lambda srv, kind, msg: ([], ServiceErrorDTO(service=srv, kind=kind, message=msg)),
             "get_user_favorites",
         )
@@ -254,7 +238,7 @@ class MusicAggregator:
 
     async def get_user_playlists(
         self,
-        service: Service | str,
+        service: Service,
         token: str | None = None,
         extra_data: str | None = None,
         account_id: str | None = None,
@@ -267,7 +251,7 @@ class MusicAggregator:
 
     async def get_user_favorites(
         self,
-        service: Service | str,
+        service: Service,
         token: str | None = None,
         extra_data: str | None = None,
         account_id: str | None = None,
@@ -280,7 +264,7 @@ class MusicAggregator:
 
     async def set_track_like(
         self,
-        service: Service | str,
+        service: Service,
         service_id: str,
         liked: bool,
         token: str | None = None,
@@ -297,7 +281,7 @@ class MusicAggregator:
     async def search(
         self,
         query: str,
-        services: list[Service | str] | None = None,
+        services: list[Service] | None = None,
         types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
         limit_per_service: int = 10,
         user_adapters: dict[Service, BaseMusicAdapter] | None = None,
@@ -310,11 +294,7 @@ class MusicAggregator:
         # Resolve requested services
         target_services: list[Service] = []
         missing_services: list[Service] = []
-        for s in services:
-            resolved = s if isinstance(s, Service) else CODE_TO_SERVICE_MAP.get(s.lower(), CODE_TO_SERVICE_MAP.get(s))
-            if not resolved:
-                continue
-
+        for resolved in services:
             # Check if user has a custom adapter or global adapter is registered
             adapter = (user_adapters and user_adapters.get(resolved)) or self._adapters.get(resolved)
             if adapter and resolved not in target_services:
@@ -412,7 +392,7 @@ class MusicAggregator:
 
     async def get_track(
         self,
-        service: Service | str,
+        service: Service,
         service_id: str,
         adapter: BaseMusicAdapter | None = None,
     ) -> TrackDTO | None:
@@ -421,13 +401,13 @@ class MusicAggregator:
             return None
         return await asyncio.to_thread(adapter.get_track, service_id)
 
-    async def get_album(self, service: Service | str, service_id: str) -> AlbumDTO | None:
+    async def get_album(self, service: Service, service_id: str) -> AlbumDTO | None:
         adapter = self.get_adapter(service)
         if not adapter:
             return None
         return await asyncio.to_thread(adapter.get_album, service_id)
 
-    async def get_artist(self, service: Service | str, service_id: str) -> ArtistDTO | None:
+    async def get_artist(self, service: Service, service_id: str) -> ArtistDTO | None:
         adapter = self.get_adapter(service)
         if not adapter:
             return None
@@ -435,7 +415,7 @@ class MusicAggregator:
 
     async def get_playlist(
         self,
-        service: Service | str,
+        service: Service,
         service_id: str,
         adapter: BaseMusicAdapter | None = None,
     ) -> PlaylistDTO | None:

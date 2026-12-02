@@ -171,7 +171,7 @@ async def test_aggregator_reports_missing_local_adapter():
     agg = MusicAggregator()
     agg._adapters.clear()
 
-    result = await agg.search("песня", services=["local"])
+    result = await agg.search("песня", services=[Service.LOCAL])
 
     assert result.tracks == ()
     assert any(e.service == Service.LOCAL for e in result.errors)

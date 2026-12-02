@@ -673,8 +673,8 @@ def test_hide_and_unhide_service_playlist(client: TestClient):
     by_id = {item["service_id"]: item["hidden"] for item in resp.json()["items"]}
     assert by_id == {"p1": False, "p2": False}
 
-    # Unknown service returns 400
-    assert client.post("/api/music/playlists/unknown/p1/hide", headers=headers).status_code == 400
+    # Unknown service returns 422
+    assert client.post("/api/music/playlists/unknown/p1/hide", headers=headers).status_code == 422
 
 
 
