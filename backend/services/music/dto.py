@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import zlib
 from enum import Enum, StrEnum
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def stable_numeric_id(key: str) -> int:
+    """Return a deterministic positive integer ID for a string key across processes."""
+    return zlib.crc32(key.encode("utf-8")) % 10_000_000 + 1
 
 
 class PlaybackKind(str, Enum):
@@ -98,7 +104,7 @@ class TrackDTO(BaseModel):
         source_code = SERVICE_CODE_MAP.get(self.service, str(self.service.value).upper()[:2])
         all_sources = list(self.sources) if self.sources else [source_code]
 
-        stable_id = numeric_id if numeric_id is not None else (abs(hash(self.track_key)) % 10_000_000 + 1)
+        stable_id = numeric_id if numeric_id is not None else stable_numeric_id(self.track_key)
 
         return {
             "id": stable_id,
@@ -154,7 +160,7 @@ class AlbumDTO(BaseModel):
 
     def to_frontend_dict(self, numeric_id: int | None = None) -> dict[str, Any]:
         album_key = f"{self.service.value}:{self.service_id}"
-        stable_id = numeric_id if numeric_id is not None else (abs(hash(album_key)) % 10_000_000 + 1)
+        stable_id = numeric_id if numeric_id is not None else stable_numeric_id(album_key)
         sub = self.subtitle or (f"{self.artist} · альбом" if self.artist else "Альбом")
         tracks_data = [t.to_frontend_dict() for t in self.tracks] if self.tracks else None
         return {
@@ -190,7 +196,7 @@ class PlaylistDTO(BaseModel):
 
     def to_frontend_dict(self, numeric_id: int | None = None) -> dict[str, Any]:
         playlist_key = f"{self.service.value}:{self.service_id}"
-        stable_id = numeric_id if numeric_id is not None else (abs(hash(playlist_key)) % 10_000_000 + 1)
+        stable_id = numeric_id if numeric_id is not None else stable_numeric_id(playlist_key)
         tracks_data = [t.to_frontend_dict() for t in self.tracks] if self.tracks else None
         return {
             "id": stable_id,
