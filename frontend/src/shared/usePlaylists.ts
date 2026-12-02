@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
 import { syncLikes } from "./likesSync.ts";
-import { clearLikedCache, getLikedTracks, getTrackKey, subscribeLikes } from "./favorites.ts";
-import { clearUserPlaylistsCache, getUserPlaylists, subscribePlaylists, syncUserPlaylists } from "./playlists.ts";
-import { clearHistoryCache, getHistory, getPlaylistPlays, subscribeHistory, syncHistory } from "./history.ts";
-import { clearTrimsCache, subscribeTrims, syncTrims } from "./player/trims.ts";
+import { clearLikedCache, getTrackKey, selectLikedTracks, useLikesState } from "./favorites.ts";
+import { clearUserPlaylistsCache, syncUserPlaylists, useUserPlaylists } from "./playlists.ts";
+import { clearHistoryCache, syncHistory, useHistoryTracks, usePlaylistPlays } from "./history.ts";
+import { clearTrimsCache, syncTrims } from "./player/trims.ts";
 import { seededShuffle } from "./waveStream.ts";
 import { trackFromFile } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
@@ -35,8 +35,7 @@ export type LibraryPlaylist = LibraryPlaylistBase & (
     | { kind: "service"; service: ServiceId; serviceId: string }
 )
 
-function resolveTracks(tracks: Track[], files: UserFile[], offline: string[]) {
-    const likedKeys = new Set(getLikedTracks().map(getTrackKey));
+function resolveTracks(tracks: Track[], files: UserFile[], offline: string[], likedKeys: Set<string>) {
     const result: Track[] = [];
     for (const track of tracks) {
         if (track.service === "local") {
@@ -84,33 +83,19 @@ function sumDuration(tracks: Track[]) {
 
 export function usePlaylists(user: User | null, services: Service[], files: UserFile[], servicesReady: boolean) {
     const email = user?.email;
-    const [version, setVersion] = useState(0);
+    const likesState = useLikesState();
+    const userPlaylists = useUserPlaylists();
+    const historyTracks = useHistoryTracks();
+    const playlistPlays = usePlaylistPlays();
     const [servicePlaylists, setServicePlaylists] = useState<PlaylistRead[]>([]);
     const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const online = services.filter((service) => service.online).map((service) => service.id);
     const onlineKey = online.join(",");
-    const offline = servicesReady ? services.filter((service) => !service.online).map((service) => service.id as string) : [];
-    const offlineKey = offline.join(",");
-
-    useEffect(() => {
-        const update = () => setVersion((value) => value + 1);
-        const stopLikes = subscribeLikes(update);
-        const stopPlaylists = subscribePlaylists(update);
-        const stopHistory = subscribeHistory(update);
-        const stopTrims = subscribeTrims(update);
-        return () => {
-            stopLikes();
-            stopPlaylists();
-            stopHistory();
-            stopTrims();
-        };
-    }, []);
-
-    useEffect(() => {
-        setServicePlaylists([]);
-        setVersion((value) => value + 1);
-    }, [email]);
+    const offline = useMemo(
+        () => (servicesReady ? services.filter((service) => !service.online).map((service) => service.id as string) : []),
+        [services, servicesReady],
+    );
 
     useEffect(() => {
         if (email) {
@@ -146,14 +131,15 @@ export function usePlaylists(user: User | null, services: Service[], files: User
 
     useEffect(() => {
         if (!email || onlineKey === "") {
-            setServicePlaylists([]);
-            setServiceErrors([]);
-            setIsLoading(false);
             return;
         }
 
         let isCancelled = false;
-        setIsLoading(true);
+        Promise.resolve().then(() => {
+            if (!isCancelled) {
+                setIsLoading(true);
+            }
+        });
 
         Promise.allSettled([fetchMyPlaylists()]).then(([playlistsResult]) => {
             if (isCancelled) {
@@ -175,10 +161,19 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         };
     }, [email, onlineKey]);
 
+    const activeServicePlaylists = useMemo(
+        () => (email && onlineKey !== "" ? servicePlaylists : []),
+        [email, onlineKey, servicePlaylists],
+    );
+    const activeServiceErrors = email && onlineKey !== "" ? serviceErrors : [];
+    const activeIsLoading = Boolean(email && onlineKey !== "" && isLoading);
+
     const playlists = useMemo(() => {
         const result: LibraryPlaylist[] = [];
 
-        const liked = resolveTracks(getLikedTracks(), files, offline).map((track) => ({ ...track, liked: true }));
+        const likedTracks = selectLikedTracks(likesState);
+        const likedKeys = new Set(likedTracks.map(getTrackKey));
+        const liked = resolveTracks(likedTracks, files, offline, likedKeys).map((track) => ({ ...track, liked: true }));
         result.push({
             id: LIKED_PLAYLIST_ID,
             kind: "liked",
@@ -190,8 +185,8 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             covers: getCovers(liked),
         });
 
-        for (const playlist of getUserPlaylists()) {
-            const tracks = resolveTracks(playlist.tracks, files, offline);
+        for (const playlist of userPlaylists) {
+            const tracks = resolveTracks(playlist.tracks, files, offline, likedKeys);
             result.push({
                 id: "user:" + playlist.id,
                 kind: "user",
@@ -205,7 +200,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             });
         }
 
-        for (const playlist of servicePlaylists) {
+        for (const playlist of activeServicePlaylists) {
             const serviceName = getServiceName(playlist.service);
             const isOnline = !offline.includes(playlist.service);
             const count = playlist.tracks_count ?? 0;
@@ -230,26 +225,22 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         }
 
         return result;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [version, files, servicePlaylists, onlineKey, offlineKey]);
+    }, [likesState, userPlaylists, files, activeServicePlaylists, offline]);
 
-    const recentTracks = useMemo(
-        () => resolveTracks(getHistory(), files, offline).slice(0, RECENT_COUNT),
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [version, files, offlineKey],
-    );
+    const recentTracks = useMemo(() => {
+        const likedKeys = new Set(selectLikedTracks(likesState).map(getTrackKey));
+        return resolveTracks(historyTracks, files, offline, likedKeys).slice(0, RECENT_COUNT);
+    }, [historyTracks, files, offline, likesState]);
 
     const continuePlaylists = useMemo(() => {
-        const plays = getPlaylistPlays();
         return [...playlists]
             .filter((playlist) => !playlist.hidden)
-            .filter((playlist) => playlist.kind !== "liked" || playlist.tracksCount > 0 || plays[playlist.id])
-            .sort((a, b) => (plays[b.id] ?? 0) - (plays[a.id] ?? 0))
+            .filter((playlist) => playlist.kind !== "liked" || playlist.tracksCount > 0 || playlistPlays[playlist.id])
+            .sort((a, b) => (playlistPlays[b.id] ?? 0) - (playlistPlays[a.id] ?? 0))
             .slice(0, CONTINUE_COUNT);
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [playlists, version]);
+    }, [playlists, playlistPlays]);
 
-    const wave = useMemo(() => buildWave(playlists, recentTracks, getHistory()), [playlists, recentTracks]);
+    const wave = useMemo(() => buildWave(playlists, recentTracks, historyTracks), [playlists, recentTracks, historyTracks]);
 
     async function togglePlaylistHidden(service: ServiceId, serviceId: string, hidden: boolean) {
         const update = (value: boolean) => {
@@ -274,7 +265,15 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         }
     }
 
-    return { playlists, serviceErrors, isLoading, recentTracks, continuePlaylists, wave, togglePlaylistHidden };
+    return {
+        playlists,
+        serviceErrors: activeServiceErrors,
+        isLoading: activeIsLoading,
+        recentTracks,
+        continuePlaylists,
+        wave,
+        togglePlaylistHidden,
+    };
 }
 
 const RECENT_COUNT = 10;

@@ -7,7 +7,7 @@ import {
     recordTrackPlay,
 } from "./api.ts";
 import { trackFromRead } from "./music/convert.ts";
-import { createSyncedStore } from "./syncedStore.ts";
+import { createSyncedStore, useSyncedStore } from "./syncedStore.ts";
 import { getTrackKey, snapshotTrack, toTrackRef } from "./track.ts";
 
 const MAX_HISTORY = 100;
@@ -70,6 +70,10 @@ export function clearHistoryCache() {
 
 export const getHistory = tracksStore.get;
 
+export function useHistoryTracks() {
+    return useSyncedStore(tracksStore);
+}
+
 export function addToHistory(track: Track) {
     if (!loadUser()) {
         return;
@@ -87,6 +91,10 @@ export function addToHistory(track: Track) {
 }
 
 export const getPlaylistPlays = playsStore.get;
+
+export function usePlaylistPlays() {
+    return useSyncedStore(playsStore);
+}
 
 export function markPlaylistPlayed(playlistId: string) {
     if (!loadUser()) {
