@@ -121,3 +121,22 @@ export type DeviceCode = {
     expires_in: number
     interval: number
 }
+
+export type TrackRef = {
+    service: string
+    service_id: string
+    title?: string
+    artist?: string
+    cover?: string
+    duration?: number
+}
+
+export type UserPlaylistRead = {
+    id: number
+    name: string
+    tracks_count: number
+    duration: number
+    covers: string[]
+    created_at: string
+    updated_at: string
+}

@@ -28,6 +28,7 @@ import Toast from "./widgets/Toast.tsx";
 import QueuePanel from "./widgets/QueuePanel.tsx";
 import { confirmAction } from "./shared/confirm.ts";
 import { trackCount } from "./shared/format.ts";
+import { showToast } from "./shared/toast.ts";
 import MobileTabBar from "./widgets/MobileTabBar.tsx";
 import type { MobileTab } from "./widgets/MobileTabBar.tsx";
 import { useIsMobile } from "./shared/useIsMobile.ts";
@@ -238,7 +239,7 @@ function App() {
         navigate({ ...route, query });
     }
 
-    function handleNameSubmit(name: string) {
+    async function handleNameSubmit(name: string) {
         const normalized = name.trim().toLocaleLowerCase("ru");
         const renamingId = nameModal?.mode === "rename" ? nameModal.playlist.id : null;
         const taken = playlists.find((playlist) =>
@@ -249,10 +250,10 @@ function App() {
             throw new Error("Плейлист «" + taken.name + "» уже есть — придумайте другое название");
         }
         if (nameModal?.mode === "rename") {
-            renamePlaylist(nameModal.playlist.id.slice("user:".length), name);
+            await renamePlaylist(nameModal.playlist.id.slice("user:".length), name);
             return;
         }
-        const created = createPlaylist(name, nameModal?.track);
+        const created = await createPlaylist(name, nameModal?.track);
         if (!nameModal?.track) {
             openPlaylist("user:" + created.id);
         }
@@ -271,8 +272,12 @@ function App() {
         if (!isConfirmed) {
             return;
         }
-        deletePlaylist(playlist.id.slice("user:".length));
-        navigate({ page: "library", playlistId: null, query: "" }, true);
+        try {
+            await deletePlaylist(playlist.id.slice("user:".length));
+            navigate({ page: "library", playlistId: null, query: "" }, true);
+        } catch (err) {
+            showToast(err instanceof Error ? err.message : "Не удалось удалить плейлист");
+        }
     }
 
     async function loadServiceStatuses() {
