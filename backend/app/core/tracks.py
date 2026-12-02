@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Protocol
 
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app.core.crypto import decrypt_secret
 from app.core.streaming import create_service_stream_signature, create_stream_signature
 from app.models.like import UserLike
 from app.models.service_account import UserServiceAccount
@@ -59,6 +61,16 @@ def yandex_proxy_url(service: Service | str, service_id: ServiceId, user_id: int
     return url
 
 
+def decrypt_service_account(acc: UserServiceAccount) -> SimpleNamespace:
+    """Return a lightweight credentials object with decrypted token/extra_data."""
+    return SimpleNamespace(
+        service=acc.service,
+        token=decrypt_secret(acc.token),
+        extra_data=decrypt_secret(acc.extra_data),
+        account_id=acc.account_id,
+    )
+
+
 async def get_local_adapter(db: AsyncSession, user: User | None) -> LocalFilesAdapter | None:
     if not user or not user.id:
         return None
@@ -66,7 +78,7 @@ async def get_local_adapter(db: AsyncSession, user: User | None) -> LocalFilesAd
     items = []
     for u in res.all():
         sig = create_stream_signature(u.id or 0, u.user_id)
-        cover = u.cover_template or (f"/api/uploads/{u.id}/cover" if u.cover_file else None)
+        cover = u.cover_template or (f"/api/uploads/{u.id}/cover?sig={sig}" if u.cover_file else None)
         items.append(
             LocalUpload(
                 id=u.id or 0,
@@ -98,7 +110,11 @@ async def get_user_adapter(
     acc = res.first()
     if not acc or not acc.is_active or not (acc.token or acc.extra_data):
         return None
-    return aggregator.create_user_adapter(service, token=acc.token, extra_data=acc.extra_data)
+    return aggregator.create_user_adapter(
+        service,
+        token=decrypt_secret(acc.token),
+        extra_data=decrypt_secret(acc.extra_data),
+    )
 
 
 async def resolve_track_snapshot(
@@ -185,7 +201,7 @@ async def build_tracks_from_records(
                 sig = create_stream_signature(upload.id, upload.user_id)
                 stream_url = f"/api/uploads/{upload.id}/stream?sig={sig}"
                 cover = upload.cover_template or (
-                    f"/api/uploads/{upload.id}/cover" if upload.cover_file else cover
+                    f"/api/uploads/{upload.id}/cover?sig={sig}" if upload.cover_file else cover
                 )
                 title = upload.title
                 artist = upload.artist
