@@ -4,10 +4,12 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.common import ServiceId, ServiceName
+
 
 class TrackRef(BaseModel):
-    service: str = Field(..., min_length=1, max_length=50)
-    service_id: str = Field(..., min_length=1, max_length=255)
+    service: ServiceName
+    service_id: ServiceId
     title: str | None = None
     artist: str | None = None
     cover: str | None = None

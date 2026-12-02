@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -12,35 +12,10 @@ from app.api.deps import get_current_active_user
 from app.database import get_db
 from app.models.trim import UserTrackTrim
 from app.models.user import User
+from app.schemas.common import ServiceId, ServiceName
 from app.schemas.trim import TrackTrimRead, TrackTrimRequest
-from services.music.dto import Service
 
 router = APIRouter(prefix="/api/trims", tags=["trims"])
-
-MAX_SERVICE_LENGTH = 50
-MAX_SERVICE_ID_LENGTH = 255
-ALLOWED_SERVICES = frozenset(s.value for s in Service)
-
-
-def _normalize_track_ref(service: str, service_id: str) -> tuple[str, str]:
-    srv = service.strip().lower()
-    sid = service_id.strip()
-    if not srv or not sid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Не указан сервис или идентификатор трека",
-        )
-    if len(srv) > MAX_SERVICE_LENGTH or len(sid) > MAX_SERVICE_ID_LENGTH:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Слишком длинный идентификатор сервиса или трека",
-        )
-    if srv not in ALLOWED_SERVICES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Неизвестный музыкальный сервис",
-        )
-    return srv, sid
 
 
 def _serialize_trim(row: UserTrackTrim) -> TrackTrimRead:
@@ -88,21 +63,20 @@ async def list_trims(
 
 @router.put("/{service}/{service_id}", response_model=TrackTrimRead)
 async def upsert_trim(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     req: TrackTrimRequest,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> TrackTrimRead:
     """Create or update a playback trim for a track."""
     assert current_user.id is not None
-    srv, sid = _normalize_track_ref(service, service_id)
     now = datetime.now(UTC)
 
     stmt = select(UserTrackTrim).where(
         UserTrackTrim.user_id == current_user.id,
-        UserTrackTrim.service == srv,
-        UserTrackTrim.service_id == sid,
+        UserTrackTrim.service == service,
+        UserTrackTrim.service_id == service_id,
     )
     existing = (await db.exec(stmt)).first()
     if existing:
@@ -110,8 +84,8 @@ async def upsert_trim(
 
     entry = UserTrackTrim(
         user_id=current_user.id,
-        service=srv,
-        service_id=sid,
+        service=service,
+        service_id=service_id,
         start_seconds=req.start,
         end_seconds=req.end,
         updated_at=now,
@@ -131,19 +105,18 @@ async def upsert_trim(
 
 @router.delete("/{service}/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_trim(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> Response:
     """Remove a saved playback trim for a track (idempotent)."""
     assert current_user.id is not None
-    srv, sid = _normalize_track_ref(service, service_id)
 
     stmt = select(UserTrackTrim).where(
         UserTrackTrim.user_id == current_user.id,
-        UserTrackTrim.service == srv,
-        UserTrackTrim.service_id == sid,
+        UserTrackTrim.service == service,
+        UserTrackTrim.service_id == service_id,
     )
     existing = (await db.exec(stmt)).first()
     if existing:

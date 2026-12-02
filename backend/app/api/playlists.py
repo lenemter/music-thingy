@@ -21,6 +21,7 @@ from app.database import get_db
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
 from app.models.upload import UserUpload
 from app.models.user import User
+from app.schemas.common import ServiceId, ServiceName
 from app.schemas.music import PlaybackInfo, TrackRead
 from app.schemas.playlist import (
     PlaylistCreateRequest,
@@ -138,13 +139,8 @@ async def _resolve_track_snapshot(
     user: User,
     ref: TrackRef,
 ) -> tuple[str, str, str, str, str | None, int]:
-    srv = ref.service.strip().lower()
-    sid = ref.service_id.strip()
-    if not srv or not sid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Не указан сервис или идентификатор трека",
-        )
+    srv = ref.service
+    sid = ref.service_id
 
     title = ref.title.strip() if ref.title and ref.title.strip() else None
     artist = ref.artist.strip() if ref.artist and ref.artist.strip() else None
@@ -398,18 +394,10 @@ async def add_track_to_playlist(
     assert current_user.id is not None
     playlist = await _get_owned_playlist(db, current_user.id, playlist_id)
 
-    srv = ref.service.strip().lower()
-    sid = ref.service_id.strip()
-    if not srv or not sid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Не указан сервис или идентификатор трека",
-        )
-
     existing_stmt = select(UserPlaylistTrack).where(
         UserPlaylistTrack.playlist_id == playlist_id,
-        UserPlaylistTrack.service == srv,
-        UserPlaylistTrack.service_id == sid,
+        UserPlaylistTrack.service == ref.service,
+        UserPlaylistTrack.service_id == ref.service_id,
     )
     existing_res = await db.exec(existing_stmt)
     if existing_res.first():
@@ -428,8 +416,8 @@ async def add_track_to_playlist(
         UserPlaylistTrack(
             playlist_id=playlist_id,
             position=next_pos,
-            service=srv,
-            service_id=sid,
+            service=ref.service,
+            service_id=ref.service_id,
             title=title,
             artist=artist,
             cover=cover,
@@ -446,8 +434,8 @@ async def add_track_to_playlist(
 @router.delete("/{playlist_id}/tracks/{service}/{service_id}", response_model=UserPlaylistRead)
 async def remove_track_from_playlist(
     playlist_id: int,
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> UserPlaylistRead:
@@ -457,7 +445,7 @@ async def remove_track_from_playlist(
 
     stmt = select(UserPlaylistTrack).where(
         UserPlaylistTrack.playlist_id == playlist_id,
-        UserPlaylistTrack.service == service.strip().lower(),
+        UserPlaylistTrack.service == service,
         UserPlaylistTrack.service_id == service_id,
     )
     res = await db.exec(stmt)

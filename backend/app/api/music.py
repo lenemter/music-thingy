@@ -22,6 +22,7 @@ from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.upload import UserUpload
 from app.models.user import User
+from app.schemas.common import ServiceId, ServiceName
 from app.schemas.music import (
     AlbumRead,
     ArtistRead,
@@ -301,7 +302,7 @@ async def get_my_playlists(
         items=[
             PlaylistRead(
                 **p.to_frontend_dict(),
-                hidden=(p.service.value.lower(), p.service_id) in hidden_keys,
+                hidden=(p.service.value, p.service_id) in hidden_keys,
             )
             for p in pls
         ],
@@ -430,7 +431,7 @@ async def get_my_liked(
 
     service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit + offset)
     for t in service_tracks:
-        key = f"{t.service.value.lower()}:{t.service_id}"
+        key = f"{t.service.value}:{t.service_id}"
         if key not in seen_keys:
             seen_keys.add(key)
             t_dict = t.to_frontend_dict()
@@ -442,18 +443,16 @@ async def get_my_liked(
 
 @router.put("/tracks/{service}/{service_id}/like", response_model=LikeResponse)
 async def like_track(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     body: LikeRequest | None = None,
 ) -> LikeResponse:
     """Like a track: saves to user's favorites in database and syncs with external service if connected."""
-    srv = service.lower()
-
     stmt = select(UserLike).where(
         UserLike.user_id == current_user.id,
-        UserLike.service == srv,
+        UserLike.service == service,
         UserLike.service_id == service_id,
     )
     res = await db.exec(stmt)
@@ -464,27 +463,27 @@ async def like_track(
     cover = body.cover if body and body.cover else None
     duration = (body.duration if body and body.duration else 0) or 0
 
-    user_adapter = await get_user_adapter(db, current_user, srv)
+    user_adapter = await get_user_adapter(db, current_user, service)
     t_dto: TrackDTO | None = None
 
     if not existing:
         if not title or not artist:
             try:
-                t_dto = await aggregator.get_track(srv, service_id, adapter=user_adapter)
+                t_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
                 if t_dto:
                     title = title or t_dto.title
                     artist = artist or t_dto.artist_display
                     cover = cover or (str(t_dto.artwork_url) if t_dto.artwork_url else None)
                     duration = duration or t_dto.duration_seconds
             except Exception as e:  # noqa: BLE001
-                logger.warning("Could not fetch metadata for liked track %s:%s: %s", srv, service_id, e)
+                logger.warning("Could not fetch metadata for liked track %s:%s: %s", service, service_id, e)
 
         title = title or f"Track {service_id}"
         artist = artist or "Неизвестный исполнитель"
 
         like_entry = UserLike(
             user_id=current_user.id,
-            service=srv,
+            service=service,
             service_id=service_id,
             title=title,
             artist=artist,
@@ -499,21 +498,21 @@ async def like_track(
         cover = existing.cover
         duration = existing.duration
 
-    synced = await _sync_track_like(db, current_user, srv, service_id, liked=True, adapter=user_adapter)
+    synced = await _sync_track_like(db, current_user, service, service_id, liked=True, adapter=user_adapter)
 
     if t_dto is None and isinstance(user_adapter, LocalFilesAdapter):
-        t_dto = await aggregator.get_track(srv, service_id, adapter=user_adapter)
+        t_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
 
-    source_code = _get_source_code(srv)
-    numeric_id = abs(hash(f"{srv}:{service_id}")) % 10_000_000 + 1
-    stream_url = _yandex_proxy_url(srv, service_id, current_user.id) or (
+    source_code = _get_source_code(service)
+    numeric_id = abs(hash(f"{service}:{service_id}")) % 10_000_000 + 1
+    stream_url = _yandex_proxy_url(service, service_id, current_user.id) or (
         str(t_dto.direct_audio_url) if t_dto and t_dto.direct_audio_url else None
     )
 
     return LikeResponse(
         id=numeric_id,
-        track_key=f"{srv}:{service_id}",
-        service=srv,
+        track_key=f"{service}:{service_id}",
+        service=service,
         service_id=service_id,
         title=title,
         artist=artist,
@@ -534,17 +533,15 @@ async def like_track(
 
 @router.delete("/tracks/{service}/{service_id}/like", response_model=LikeResponse)
 async def unlike_track(
-    service: str,
-    service_id: str,
+    service: ServiceName,
+    service_id: ServiceId,
     current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> LikeResponse:
     """Unlike a track: removes from user's favorites in database and syncs with external service if connected."""
-    srv = service.lower()
-
     stmt = select(UserLike).where(
         UserLike.user_id == current_user.id,
-        UserLike.service == srv,
+        UserLike.service == service,
         UserLike.service_id == service_id,
     )
     res = await db.exec(stmt)
@@ -559,16 +556,16 @@ async def unlike_track(
         await db.delete(existing)
         await db.commit()
 
-    user_adapter = await get_user_adapter(db, current_user, srv)
-    synced = await _sync_track_like(db, current_user, srv, service_id, liked=False, adapter=user_adapter)
+    user_adapter = await get_user_adapter(db, current_user, service)
+    synced = await _sync_track_like(db, current_user, service, service_id, liked=False, adapter=user_adapter)
 
-    source_code = _get_source_code(srv)
-    numeric_id = abs(hash(f"{srv}:{service_id}")) % 10_000_000 + 1
+    source_code = _get_source_code(service)
+    numeric_id = abs(hash(f"{service}:{service_id}")) % 10_000_000 + 1
 
     return LikeResponse(
         id=numeric_id,
-        track_key=f"{srv}:{service_id}",
-        service=srv,
+        track_key=f"{service}:{service_id}",
+        service=service,
         service_id=service_id,
         title=title,
         artist=artist,
@@ -603,7 +600,7 @@ async def get_track(
 
     t_dict = track_dto.to_frontend_dict()
     liked_keys = await _get_user_liked_keys(db, current_user.id if current_user else None)
-    if (track_dto.service.value.lower(), track_dto.service_id) in liked_keys:
+    if (track_dto.service.value, track_dto.service_id) in liked_keys:
         t_dict["liked"] = True
     if track_dto.direct_audio_url and track_dto.service == Service.YANDEX:
         # Yandex CDN blocks browser origins (CORS 403 Forbidden). Route through stream proxy.
