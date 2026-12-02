@@ -12,6 +12,7 @@ import { getTrim, MIN_TRIM_LENGTH, saveTrim, subscribeTrims } from "../shared/pl
 import CloseIcon from "../shared/icons/close.svg?react";
 import PlusIcon from "../shared/icons/plus.svg?react";
 import type { PlayerControls } from "../shared/player/usePlayer.ts";
+import { usePlayerProgress } from "../shared/player/progressStore.ts";
 import type { Service, Track } from "../shared/types.ts";
 import HeartIcon from "../shared/icons/heart.svg?react";
 import HeartFilledIcon from "../shared/icons/heart-filled.svg?react";
@@ -110,9 +111,10 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         return subscribeTrims(() => setSavedTrim(getTrim(track)));
     }, [track]);
 
+    const { currentTime, duration } = usePlayerProgress();
     const service = services.find((item) => item.code === track.source);
     const sourceName = track.source === "ФАЙЛ" ? "Моя музыка" : service?.name ?? track.source;
-    const time = Math.min(player.currentTime, player.duration || player.currentTime);
+    const time = Math.min(currentTime, duration || currentTime);
     const shownTime = dragTime ?? time;
 
     useEffect(() => {
@@ -159,20 +161,20 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         }
     }
 
-    const pieceStart = savedTrim && player.duration > 0 ? savedTrim.start : 0;
-    const pieceLength = savedTrim && player.duration > 0 ? Math.min(savedTrim.end, player.duration) - savedTrim.start : player.duration;
+    const pieceStart = savedTrim && duration > 0 ? savedTrim.start : 0;
+    const pieceLength = savedTrim && duration > 0 ? Math.min(savedTrim.end, duration) - savedTrim.start : duration;
     const pieceTime = Math.min(Math.max(0, shownTime - pieceStart), pieceLength);
 
     const isEditingTrim = trimDraft !== null && !isTrimClosing;
-    const fillLeft = isEditingTrim && trimDraft ? trimDraft.start / player.duration * 100 : 0;
+    const fillLeft = isEditingTrim && trimDraft ? trimDraft.start / duration * 100 : 0;
     const fillWidth = isEditingTrim && trimDraft
-        ? (trimDraft.end - trimDraft.start) / player.duration * 100
+        ? (trimDraft.end - trimDraft.start) / duration * 100
         : pieceLength > 0 ? pieceTime / pieceLength * 100 : 0;
 
     const editTime = clampToTrim(shownTime);
 
     const thumbRatio = isEditingTrim
-        ? (player.duration > 0 ? Math.min(1, Math.max(0, editTime / player.duration)) : 0)
+        ? (duration > 0 ? Math.min(1, Math.max(0, editTime / duration)) : 0)
         : (pieceLength > 0 ? pieceTime / pieceLength : 0);
 
     function openTrim() {
@@ -183,7 +185,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
             showToast("Демо-трек нельзя обрезать");
             return;
         }
-        if (player.duration <= 0) {
+        if (duration <= 0) {
             showToast("Обрезать можно, когда трек загрузится");
             return;
         }
@@ -192,7 +194,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         setIsSavingTrim(false);
         setIsTrimClosing(false);
         animateFill();
-        setTrimDraft(savedTrim ? { ...savedTrim } : { start: 0, end: player.duration });
+        setTrimDraft(savedTrim ? { ...savedTrim } : { start: 0, end: duration });
     }
 
     function changeTrimStart(value: number) {
@@ -208,7 +210,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
             return;
         }
         const end = Math.max(value, trimDraft.start + MIN_TRIM_LENGTH);
-        setTrimDraft({ ...trimDraft, end: Math.min(player.duration, end) });
+        setTrimDraft({ ...trimDraft, end: Math.min(duration, end) });
     }
 
     async function confirmTrim() {
@@ -217,10 +219,10 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
         }
         const op = trimOpRef.current;
         const { start, end } = trimDraft;
-        const isWhole = start <= 0.5 && end >= player.duration - 0.5;
+        const isWhole = start <= 0.5 && end >= duration - 0.5;
         setIsSavingTrim(true);
         try {
-            await saveTrim(track, start, end, player.duration);
+            await saveTrim(track, start, end, duration);
             if (trimOpRef.current !== op) {
                 return;
             }
@@ -310,7 +312,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
             <span className="progress-rail"/>
             <span className="progress-fill" style={{ left: fillLeft + "%", width: fillWidth + "%" }}/>
             <span
-                className={player.duration === 0 ? "progress-thumb disabled" : "progress-thumb"}
+                className={duration === 0 ? "progress-thumb disabled" : "progress-thumb"}
                 style={{ "--pos": thumbRatio } as CSSProperties}
             />
             {trimDraft ? (
@@ -319,7 +321,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                         className="trim-position"
                         type="range"
                         min={0}
-                        max={player.duration}
+                        max={duration}
                         step={0.1}
                         value={editTime}
                         title={"Сейчас " + formatTime(Math.floor(editTime))}
@@ -331,7 +333,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                         className="trim-handle"
                         type="range"
                         min={0}
-                        max={player.duration}
+                        max={duration}
                         step={0.1}
                         value={trimDraft.start}
                         disabled={isSavingTrim || isTrimClosing}
@@ -343,7 +345,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                         className="trim-handle"
                         type="range"
                         min={0}
-                        max={player.duration}
+                        max={duration}
                         step={0.1}
                         value={trimDraft.end}
                         disabled={isSavingTrim || isTrimClosing}
@@ -360,7 +362,7 @@ function Player({ track, player, services, isQueueOpen, onToggleQueue, isMobile 
                     max={pieceLength || 0}
                     step={0.1}
                     value={pieceTime}
-                    disabled={player.duration === 0}
+                    disabled={duration === 0}
                     title="Перемотка"
                     aria-label="Перемотка"
                     onPointerDown={startDrag}
