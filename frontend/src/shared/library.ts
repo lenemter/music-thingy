@@ -32,7 +32,7 @@ function fileFromRead(item: UserFileRead): UserFile {
         audioUrl: item.audio_url,
         isEdited: item.is_edited,
         artist: item.artist,
-        cover: coverUrl(item.cover ?? item.cover_url),
+        cover: coverUrl(item.cover_url),
     };
 }
 

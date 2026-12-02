@@ -24,19 +24,13 @@ from app.api.services import router as services_router
 from app.api.trims import router as trims_router
 from app.api.uploads import router as uploads_router
 from app.config import settings
-from app.database import close_db, init_db
+from app.database import close_db
 
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize database tables on startup (no migrations needed)
-    try:
-        await init_db()
-        logger.info("Database tables initialized successfully.")
-    except Exception as e:  # noqa: BLE001
-        logger.warning("Could not initialize database on startup: %s", e)
     app.state.http_client = httpx.AsyncClient(timeout=30.0, follow_redirects=True)
     try:
         yield

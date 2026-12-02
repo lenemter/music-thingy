@@ -105,11 +105,8 @@ def _upload_to_user_file_read(u: UserUpload) -> UserFileRead:
         size=size_mb,
         audio_url=audio_url,
         cover_url=cover_val,
-        created_at=u.created_at,
-        cover=cover_val,
-        audioUrl=audio_url,
         is_edited=u.is_edited,
-        isEdited=u.is_edited,
+        created_at=u.created_at,
     )
 
 
