@@ -16,6 +16,7 @@ if sys.platform == "win32":
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from app.api.auth import router as auth_router
+from app.api.history import router as history_router
 from app.api.music import router as music_router
 from app.api.playlists import router as playlists_router
 from app.api.services import router as services_router
@@ -54,6 +55,7 @@ app.add_middleware(
 
 # Register routes
 app.include_router(auth_router)
+app.include_router(history_router)
 app.include_router(music_router)
 app.include_router(playlists_router)
 app.include_router(services_router)

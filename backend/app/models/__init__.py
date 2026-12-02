@@ -1,3 +1,4 @@
+from app.models.history import UserListeningHistory, UserPlaylistHistory
 from app.models.like import UserLike
 from app.models.playlist import HiddenServicePlaylist, UserPlaylist, UserPlaylistTrack
 from app.models.service_account import UserServiceAccount
@@ -8,7 +9,9 @@ __all__ = [
     "HiddenServicePlaylist",
     "User",
     "UserLike",
+    "UserListeningHistory",
     "UserPlaylist",
+    "UserPlaylistHistory",
     "UserPlaylistTrack",
     "UserServiceAccount",
     "UserUpload",

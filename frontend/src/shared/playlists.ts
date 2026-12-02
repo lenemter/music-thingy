@@ -11,7 +11,7 @@ import {
 } from "./api.ts";
 import { trackFromRead } from "./music/convert.ts";
 import { createSyncedStore } from "./syncedStore.ts";
-import { getTrackKey, persistableCover, snapshotTrack } from "./track.ts";
+import { getTrackKey, snapshotTrack, toTrackRef } from "./track.ts";
 
 export type UserPlaylist = {
     id: string
@@ -27,17 +27,11 @@ const store = createSyncedStore<UserPlaylist[]>(() => []);
 const addListeners = new Set<(track: Track) => void>();
 
 function trackToRef(track: Track): TrackRef {
-    if (!track.service || !track.serviceId) {
+    const ref = toTrackRef(track);
+    if (!ref) {
         throw new Error("Трек нельзя сохранить в плейлист");
     }
-    return {
-        service: track.service,
-        service_id: track.serviceId,
-        title: track.title,
-        artist: track.artist,
-        cover: persistableCover(track.cover),
-        duration: track.duration,
-    };
+    return ref;
 }
 
 async function fetchAllPlaylistTracks(playlist: UserPlaylistRead): Promise<Track[]> {
