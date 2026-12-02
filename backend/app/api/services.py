@@ -45,6 +45,51 @@ SUPPORTED_USER_SERVICES = [
 ]
 
 
+async def _upsert_service_account(
+    db: AsyncSession,
+    user_id: int,
+    service: Service,
+    *,
+    is_active: bool,
+    token: str | None = None,
+    refresh_token: str | None = None,
+    extra_data: str | None = None,
+    account_name: str | None = None,
+    account_id: str | None = None,
+    overwrite_token: bool = True,
+) -> UserServiceAccount:
+    stmt = select(UserServiceAccount).where(
+        UserServiceAccount.user_id == user_id,
+        UserServiceAccount.service == service,
+    )
+    acc = (await db.exec(stmt)).first()
+
+    if not acc:
+        acc = UserServiceAccount(
+            user_id=user_id,
+            service=service,
+            is_active=is_active,
+            token=token,
+            refresh_token=refresh_token,
+            extra_data=extra_data,
+            account_name=account_name,
+            account_id=account_id,
+        )
+    else:
+        if overwrite_token:
+            acc.token = token
+        acc.refresh_token = refresh_token or acc.refresh_token
+        acc.extra_data = extra_data or acc.extra_data
+        acc.account_name = account_name or acc.account_name
+        acc.account_id = account_id or acc.account_id
+        acc.is_active = is_active
+
+    db.add(acc)
+    await db.commit()
+    await db.refresh(acc)
+    return acc
+
+
 @router.get("", response_model=list[ServiceStatusRead])
 async def list_services() -> list[ServiceStatusRead]:
     """Returns the list of music source services and their online availability status."""
@@ -113,7 +158,11 @@ async def connect_service(
             )
         try:
             from yandex_music import Client
-            ym_client = Client(req.token).init()
+
+            def _validate_yandex():
+                return Client(req.token).init()
+
+            ym_client = await run_in_threadpool(_validate_yandex)
             if ym_client.me and ym_client.me.account:
                 account_name = ym_client.me.account.full_name or ym_client.me.account.login
                 account_id = str(ym_client.me.account.uid) if ym_client.me.account.uid else None
@@ -143,8 +192,10 @@ async def connect_service(
                 parsed_auth = auth_payload
 
         try:
-            yt = YTMusic(auth=parsed_auth)
-            info = yt.get_account_info()
+            def _validate_youtube():
+                return YTMusic(auth=parsed_auth).get_account_info()
+
+            info = await run_in_threadpool(_validate_youtube)
             if not isinstance(info, dict) or not info.get("accountName"):
                 raise ValueError("YouTube не вернул данные аккаунта — заголовки устарели или вход не выполнен")
             account_name = str(info.get("accountName"))
@@ -167,9 +218,11 @@ async def connect_service(
         saved_extra_data = json.dumps({"user_agent": user_agent})
         try:
             from vkpymusic import Service as VkService
-            vk_api = VkService(req.token, user_agent)
-            # Quick validation
-            vk_api.get_songs_by_id(["1_1"])
+
+            def _validate_vk():
+                VkService(req.token, user_agent).get_songs_by_id(["1_1"])
+
+            await run_in_threadpool(_validate_vk)
             account_name = "VK Музыка"
         except Exception as e:  # noqa: BLE001
             # Check if error is access/auth related
@@ -181,37 +234,17 @@ async def connect_service(
                 )
             account_name = "VK Музыка"
 
-    # Save or update UserServiceAccount
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == service,
+    acc = await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service(service),
+        is_active=True,
+        token=saved_token,
+        refresh_token=req.refresh_token,
+        extra_data=saved_extra_data,
+        account_name=account_name,
+        account_id=account_id,
     )
-    res = await db.exec(stmt)
-    acc = res.first()
-
-    if not acc:
-        acc = UserServiceAccount(
-            user_id=current_user.id or 0,
-            service=service,
-            is_active=True,
-            token=saved_token,
-            refresh_token=req.refresh_token,
-            extra_data=saved_extra_data,
-            account_name=account_name,
-            account_id=account_id,
-        )
-        db.add(acc)
-    else:
-        acc.token = saved_token
-        acc.refresh_token = req.refresh_token or acc.refresh_token
-        acc.extra_data = saved_extra_data or acc.extra_data
-        acc.account_name = account_name or acc.account_name
-        acc.account_id = account_id or acc.account_id
-        acc.is_active = True
-        db.add(acc)
-
-    await db.commit()
-    await db.refresh(acc)
 
     code = SERVICE_CODE_MAP.get(service, service.upper()[:2])
     name = SERVICE_NAME_MAP.get(service, service.capitalize())
@@ -266,26 +299,13 @@ async def toggle_service(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> ServiceConnectionStatus:
     """Enable or disable a service source for search and recommendations."""
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == service,
+    acc = await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service(service),
+        is_active=req.is_active,
+        overwrite_token=False,
     )
-    res = await db.exec(stmt)
-    acc = res.first()
-
-    if not acc:
-        acc = UserServiceAccount(
-            user_id=current_user.id or 0,
-            service=service,
-            is_active=req.is_active,
-        )
-        db.add(acc)
-    else:
-        acc.is_active = req.is_active
-        db.add(acc)
-
-    await db.commit()
-    await db.refresh(acc)
 
     code = SERVICE_CODE_MAP.get(service, service.upper()[:2])
     name = SERVICE_NAME_MAP.get(service, service.capitalize())
@@ -317,7 +337,7 @@ async def get_youtube_device_code(
 
     try:
         creds = OAuthCredentials(client_id=cid, client_secret=csec)
-        code_data = creds.get_code()
+        code_data = await run_in_threadpool(creds.get_code)
         return YouTubeDeviceCodeResponse(
             device_code=code_data["device_code"],
             user_code=code_data["user_code"],
@@ -350,7 +370,7 @@ async def poll_youtube_token(
 
     creds = OAuthCredentials(client_id=cid, client_secret=csec)
     try:
-        token_data = creds.token_from_code(req.device_code)
+        token_data = await run_in_threadpool(creds.token_from_code, req.device_code)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         if "authorization_pending" in msg:
@@ -372,33 +392,15 @@ async def poll_youtube_token(
             detail = "Google не выдал доступ к YouTube Music — попробуйте привязать заново"
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
-    # Save to user service accounts
-    token_json = json.dumps(token_data)
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == Service.YOUTUBE.value,
+    await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service.YOUTUBE,
+        is_active=True,
+        token=json.dumps(token_data),
+        refresh_token=token_data.get("refresh_token"),
+        account_name="YouTube Music",
     )
-    res = await db.exec(stmt)
-    acc = res.first()
-
-    if not acc:
-        acc = UserServiceAccount(
-            user_id=current_user.id or 0,
-            service=Service.YOUTUBE,
-            token=token_json,
-            refresh_token=token_data.get("refresh_token"),
-            account_name="YouTube Music",
-            is_active=True,
-        )
-        db.add(acc)
-    else:
-        acc.token = token_json
-        acc.refresh_token = token_data.get("refresh_token") or acc.refresh_token
-        acc.account_name = "YouTube Music"
-        acc.is_active = True
-        db.add(acc)
-
-    await db.commit()
     return {"status": "connected", "service": "youtube", "account_name": "YouTube Music"}
 
 
@@ -458,33 +460,16 @@ async def poll_yandex_token(
     except Exception as e:  # noqa: BLE001
         logger.warning("Yandex account info failed: %s", e)
 
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == Service.YANDEX.value,
+    await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service.YANDEX,
+        is_active=True,
+        token=token.access_token,
+        refresh_token=token.refresh_token,
+        account_name=account_name,
+        account_id=account_id,
     )
-    res = await db.exec(stmt)
-    acc = res.first()
-
-    if not acc:
-        acc = UserServiceAccount(
-            user_id=current_user.id or 0,
-            service=Service.YANDEX,
-            token=token.access_token,
-            refresh_token=token.refresh_token,
-            account_name=account_name,
-            account_id=account_id,
-            is_active=True,
-        )
-        db.add(acc)
-    else:
-        acc.token = token.access_token
-        acc.refresh_token = token.refresh_token or acc.refresh_token
-        acc.account_name = account_name
-        acc.account_id = account_id or acc.account_id
-        acc.is_active = True
-        db.add(acc)
-
-    await db.commit()
     return {"status": "connected", "service": "yandex", "account_name": account_name}
 
 
@@ -569,32 +554,14 @@ async def login_vk(
     if result["status"] != "connected":
         return result
 
-    stmt = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == current_user.id,
-        UserServiceAccount.service == Service.VK.value,
+    await _upsert_service_account(
+        db,
+        current_user.id or 0,
+        Service.VK,
+        is_active=True,
+        token=result["token"],
+        extra_data=json.dumps({"user_agent": result["user_agent"]}),
+        account_name=result["account_name"],
+        account_id=result["account_id"],
     )
-    res = await db.exec(stmt)
-    acc = res.first()
-    extra_data = json.dumps({"user_agent": result["user_agent"]})
-
-    if not acc:
-        acc = UserServiceAccount(
-            user_id=current_user.id or 0,
-            service=Service.VK,
-            token=result["token"],
-            extra_data=extra_data,
-            account_name=result["account_name"],
-            account_id=result["account_id"],
-            is_active=True,
-        )
-        db.add(acc)
-    else:
-        acc.token = result["token"]
-        acc.extra_data = extra_data
-        acc.account_name = result["account_name"]
-        acc.account_id = result["account_id"] or acc.account_id
-        acc.is_active = True
-        db.add(acc)
-
-    await db.commit()
     return {"status": "connected", "service": "vk", "account_name": result["account_name"]}
