@@ -1,7 +1,7 @@
 [project]
-name = "music-thingy-backend"
+name = "signal-backend"
 version = "0.1.0"
-description = "Backend API for Music Thingy"
+description = "Backend API for Signal"
 requires-python = ">=3.15"
 dependencies = [
     "fastapi>=0.110.0",
