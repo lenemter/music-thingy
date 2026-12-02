@@ -283,6 +283,24 @@ export async function pollDeviceLink(service: string, deviceCode: string): Promi
     return postJson(`/api/services/${service}/oauth/poll-token`, { device_code: deviceCode });
 }
 
+export async function fetchSpotifyOAuthConfig(): Promise<{ has_server_client: boolean; client_id: string | null }> {
+    return requestJson("/api/services/spotify/oauth/config");
+}
+
+export async function exchangeSpotifyCode(params: {
+    code: string
+    code_verifier: string
+    redirect_uri: string
+    client_id?: string
+}): Promise<{ status: string; service: string; account_name: string }> {
+    return postJson("/api/services/spotify/oauth/exchange", params);
+}
+
+export async function fetchSpotifyToken(): Promise<string> {
+    const data: { access_token: string } = await requestJson("/api/services/spotify/token");
+    return data.access_token;
+}
+
 // ================= MUSIC & SEARCH =================
 
 export type SearchMusicParams = {

@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import json
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from services.music.base import AdapterError
+from services.music.dto import ErrorKind, PlaybackKind, SearchType, Service
+from services.music.spotify import SpotifyAdapter
+
+
+def _mock_response(status_code: int, payload: dict | None = None) -> httpx.Response:
+    req = httpx.Request("GET", "https://api.spotify.com/v1/test")
+    if payload is None:
+        return httpx.Response(status_code, request=req)
+    return httpx.Response(status_code, json=payload, request=req)
+
+
+def test_spotify_adapter_search_and_get():
+    client = MagicMock(spec=httpx.Client)
+    client.request.side_effect = [
+        _mock_response(
+            200,
+            {
+                "tracks": {
+                    "items": [
+                        {
+                            "id": "tr1",
+                            "name": "Bohemian Rhapsody",
+                            "artists": [{"id": "ar1", "name": "Queen"}],
+                            "album": {
+                                "name": "A Night at the Opera",
+                                "images": [{"url": "https://img.example/cover.jpg"}],
+                            },
+                            "duration_ms": 354000,
+                            "is_playable": True,
+                            "external_urls": {"spotify": "https://open.spotify.com/track/tr1"},
+                            "external_ids": {"isrc": "GBUM71029604"},
+                        }
+                    ]
+                },
+                "albums": {
+                    "items": [
+                        {
+                            "id": "al1",
+                            "name": "A Night at the Opera",
+                            "artists": [{"name": "Queen"}],
+                            "release_date": "1975-11-21",
+                            "total_tracks": 12,
+                            "images": [{"url": "https://img.example/alb.jpg"}],
+                        }
+                    ]
+                },
+            },
+        ),
+        _mock_response(
+            200,
+            {
+                "id": "tr1",
+                "name": "Bohemian Rhapsody",
+                "artists": [{"id": "ar1", "name": "Queen"}],
+                "album": {"name": "A Night at the Opera", "images": []},
+                "duration_ms": 354000,
+            },
+        ),
+        _mock_response(404),
+    ]
+
+    adapter = SpotifyAdapter(token="tok123", client=client)
+    res = adapter.search("Queen", types=frozenset({SearchType.TRACK, SearchType.ALBUM}), limit=5)
+
+    assert len(res.tracks) == 1
+    track = res.tracks[0]
+    assert track.service == Service.SPOTIFY
+    assert track.service_id == "tr1"
+    assert track.title == "Bohemian Rhapsody"
+    assert track.artists == ("Queen",)
+    assert track.playback is not None
+    assert track.playback.kind == PlaybackKind.SPOTIFY_SDK
+    assert track.playback.ref == "spotify:track:tr1"
+    assert track.isrc == "GBUM71029604"
+
+    assert len(res.albums) == 1
+    assert res.albums[0].year == 1975
+    assert res.albums[0].tracks_count == 12
+
+    fetched = adapter.get_track("tr1")
+    assert fetched is not None
+    assert fetched.title == "Bohemian Rhapsody"
+
+    assert adapter.get_track("missing") is None
+
+
+def test_spotify_adapter_refresh_on_expired_token():
+    client = MagicMock(spec=httpx.Client)
+    client.post.return_value = _mock_response(
+        200,
+        {"access_token": "new_tok", "expires_in": 3600},
+    )
+    client.request.side_effect = [
+        _mock_response(
+            200,
+            {"items": [{"id": "pl1", "name": "My Mix", "owner": {"display_name": "Leo"}, "tracks": {"total": 10}}]},
+        ),
+        _mock_response(200, {"items": []}),
+    ]
+
+    extra = json.dumps({
+        "refresh_token": "ref_tok",
+        "client_id": "cid_123",
+        "expires_at": time.time() - 10,
+    })
+    adapter = SpotifyAdapter.create_from_credentials(token="old_tok", extra_data=extra)
+    assert isinstance(adapter, SpotifyAdapter)
+    adapter._client = client
+
+    playlists = adapter.get_user_playlists()
+    assert len(playlists) == 1
+    assert playlists[0].title == "My Mix"
+    client.post.assert_called_once()
+    assert adapter._token == "new_tok"
+
+
+def test_spotify_adapter_rate_limit_error():
+    client = MagicMock(spec=httpx.Client)
+    client.request.return_value = _mock_response(429)
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_track("tr1")
+    assert exc.value.kind == ErrorKind.RATE_LIMIT
+
+
+def test_spotify_adapter_geo_block_error():
+    client = MagicMock(spec=httpx.Client)
+    client.request.return_value = _mock_response(
+        403,
+        {"error": {"status": 403, "message": "Spotify is unavailable in this country"}},
+    )
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_track("tr1")
+    assert exc.value.kind == ErrorKind.UNAVAILABLE
+    assert "VPN" in str(exc.value)
+
+
+def test_spotify_adapter_paginates_favorites():
+    client = MagicMock(spec=httpx.Client)
+    page1_items = [
+        {"track": {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "A"}]}}
+        for i in range(50)
+    ]
+    page2_items = [
+        {"track": {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "A"}]}}
+        for i in range(50, 75)
+    ]
+    client.request.side_effect = [
+        _mock_response(200, {"items": page1_items, "next": "https://api.spotify.com/v1/me/tracks?offset=50&limit=50"}),
+        _mock_response(200, {"items": page2_items, "next": None}),
+    ]
+
+    adapter = SpotifyAdapter(token="tok", client=client)
+    favs = adapter.get_user_favorites(limit=100)
+    assert len(favs) == 75
+    assert favs[0].service_id == "t0"
+    assert favs[-1].service_id == "t74"
+    assert client.request.call_count == 2
+
+
+def test_spotify_adapter_search_clamps_limit_to_10():
+    client = MagicMock(spec=httpx.Client)
+    client.request.return_value = _mock_response(200, {"tracks": {"items": []}})
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    adapter.search("Queen", limit=25)
+    _, kwargs = client.request.call_args
+    assert kwargs["params"]["limit"] == 10
+
+
+def test_spotify_oauth_exchange_and_token_endpoint(client: TestClient):
+    from tests.test_music_api import get_auth_headers
+
+    headers = get_auth_headers(client, "spotifyuser@example.com")
+
+    cfg_resp = client.get("/api/services/spotify/oauth/config")
+    assert cfg_resp.status_code == 200
+    assert "has_server_client" in cfg_resp.json()
+
+    # Non-premium account should be rejected
+    mock_async_client = AsyncMock()
+    mock_async_client.__aenter__.return_value = mock_async_client
+    mock_async_client.post.return_value = _mock_response(
+        200,
+        {"access_token": "sp_acc", "refresh_token": "sp_ref", "expires_in": 3600},
+    )
+    mock_async_client.get.return_value = _mock_response(
+        200,
+        {"id": "u1", "display_name": "Free User", "product": "free"},
+    )
+
+    with patch("app.api.services.httpx.AsyncClient", return_value=mock_async_client):
+        resp = client.post(
+            "/api/services/spotify/oauth/exchange",
+            json={
+                "code": "auth_code",
+                "code_verifier": "verifier",
+                "redirect_uri": "http://127.0.0.1:5173/spotify-callback",
+                "client_id": "user_cid",
+            },
+            headers=headers,
+        )
+    assert resp.status_code == 400
+    assert "Premium" in resp.json()["detail"]
+
+    # Premium account succeeds
+    mock_async_client.get.return_value = _mock_response(
+        200,
+        {"id": "u2", "display_name": "Premium Leo", "product": "premium"},
+    )
+    with patch("app.api.services.httpx.AsyncClient", return_value=mock_async_client):
+        resp = client.post(
+            "/api/services/spotify/oauth/exchange",
+            json={
+                "code": "auth_code",
+                "code_verifier": "verifier",
+                "redirect_uri": "http://127.0.0.1:5173/spotify-callback",
+                "client_id": "user_cid",
+            },
+            headers=headers,
+        )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "connected"
+    assert resp.json()["account_name"] == "Premium Leo"
+
+    tok_resp = client.get("/api/services/spotify/token", headers=headers)
+    assert tok_resp.status_code == 200
+    assert tok_resp.json()["access_token"] == "sp_acc"

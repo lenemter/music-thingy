@@ -20,6 +20,7 @@ from .dto import (
     ServiceErrorDTO,
     TrackDTO,
 )
+from .spotify import SpotifyAdapter
 from .vk import VkMusicAdapter
 from .yandex import YandexMusicAdapter
 from .youtube_music import YouTubeMusicAdapter
@@ -65,6 +66,7 @@ class MusicAggregator:
         Service.YANDEX: YandexMusicAdapter,
         Service.YOUTUBE: YouTubeMusicAdapter,
         Service.VK: VkMusicAdapter,
+        Service.SPOTIFY: SpotifyAdapter,
     }
 
     def __init__(self) -> None:

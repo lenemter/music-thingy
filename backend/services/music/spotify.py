@@ -1,0 +1,511 @@
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, ClassVar
+
+import httpx
+
+from .base import AdapterError, BaseMusicAdapter
+from .dto import (
+    AlbumDTO,
+    ArtistDTO,
+    ErrorKind,
+    PlaybackDTO,
+    PlaybackKind,
+    PlaylistDTO,
+    SearchResultDTO,
+    SearchType,
+    Service,
+    TrackDTO,
+)
+
+log = logging.getLogger(__name__)
+
+_API_BASE = "https://api.spotify.com/v1"
+_TOKEN_URL = "https://accounts.spotify.com/api/token"
+
+
+def _first_image(images: list[dict[str, Any]] | None) -> str | None:
+    if not images:
+        return None
+    for img in images:
+        if isinstance(img, dict) and img.get("url"):
+            return str(img["url"])
+    return None
+
+
+def _parse_year(release_date: str | None) -> int | None:
+    if not release_date:
+        return None
+    part = release_date.split("-", 1)[0]
+    return int(part) if part.isdigit() else None
+
+
+def _to_track(
+    item: dict[str, Any] | None,
+    *,
+    album_override: dict[str, Any] | None = None,
+    liked: bool = False,
+) -> TrackDTO | None:
+    if not isinstance(item, dict):
+        return None
+    tid = item.get("id")
+    title = item.get("name")
+    if not tid or not title:
+        return None
+
+    raw_artists = [a for a in (item.get("artists") or []) if isinstance(a, dict) and a.get("name")]
+    artists = tuple(str(a["name"]) for a in raw_artists) or ("Неизвестный исполнитель",)
+    artist_ids = tuple(str(a["id"]) for a in raw_artists) if all(a.get("id") for a in raw_artists) else ()
+
+    album_obj = album_override or item.get("album") or {}
+    album_name = album_obj.get("name") if isinstance(album_obj, dict) else None
+    artwork_url = _first_image(album_obj.get("images")) if isinstance(album_obj, dict) else None
+
+    ext_urls = item.get("external_urls") or {}
+    external_url = ext_urls.get("spotify") or f"https://open.spotify.com/track/{tid}"
+
+    external_ids = item.get("external_ids") or {}
+    isrc = external_ids.get("isrc")
+
+    duration_ms = item.get("duration_ms")
+    if duration_ms is not None:
+        duration_ms = max(0, int(duration_ms))
+
+    return TrackDTO(
+        service=Service.SPOTIFY,
+        service_id=str(tid),
+        title=str(title),
+        artists=artists,
+        artist_ids=artist_ids,
+        is_playable=bool(item.get("is_playable", True)),
+        duration_ms=duration_ms,
+        album=str(album_name) if album_name else None,
+        isrc=str(isrc) if isrc else None,
+        playback=PlaybackDTO(kind=PlaybackKind.SPOTIFY_SDK, ref=f"spotify:track:{tid}"),
+        external_url=str(external_url),
+        artwork_url=artwork_url,
+        liked=liked,
+    )
+
+
+def _to_artist(item: dict[str, Any] | None) -> ArtistDTO | None:
+    if not isinstance(item, dict):
+        return None
+    aid = item.get("id")
+    name = item.get("name")
+    if not aid or not name:
+        return None
+    ext_urls = item.get("external_urls") or {}
+    return ArtistDTO(
+        service=Service.SPOTIFY,
+        service_id=str(aid),
+        name=str(name),
+        genres=tuple(str(g) for g in (item.get("genres") or []) if g),
+        artwork_url=_first_image(item.get("images")),
+        external_url=ext_urls.get("spotify") or f"https://open.spotify.com/artist/{aid}",
+    )
+
+
+def _to_album(
+    item: dict[str, Any] | None,
+    *,
+    tracks: tuple[TrackDTO, ...] | None = None,
+) -> AlbumDTO | None:
+    if not isinstance(item, dict):
+        return None
+    albid = item.get("id")
+    title = item.get("name")
+    if not albid or not title:
+        return None
+    raw_artists = [str(a["name"]) for a in (item.get("artists") or []) if isinstance(a, dict) and a.get("name")]
+    artist_str = ", ".join(raw_artists) if raw_artists else None
+    ext_urls = item.get("external_urls") or {}
+    return AlbumDTO(
+        service=Service.SPOTIFY,
+        service_id=str(albid),
+        title=str(title),
+        artist=artist_str,
+        year=_parse_year(item.get("release_date")),
+        tracks_count=item.get("total_tracks"),
+        artwork_url=_first_image(item.get("images")),
+        external_url=ext_urls.get("spotify") or f"https://open.spotify.com/album/{albid}",
+        tracks=tracks,
+    )
+
+
+def _to_playlist(
+    item: dict[str, Any] | None,
+    *,
+    tracks: tuple[TrackDTO, ...] | None = None,
+) -> PlaylistDTO | None:
+    if not isinstance(item, dict):
+        return None
+    pid = item.get("id")
+    title = item.get("name")
+    if not pid or not title:
+        return None
+    owner = item.get("owner") or {}
+    owner_name = owner.get("display_name") or owner.get("id")
+    tracks_meta = item.get("tracks") or {}
+    ext_urls = item.get("external_urls") or {}
+    return PlaylistDTO(
+        service=Service.SPOTIFY,
+        service_id=str(pid),
+        title=str(title),
+        description=item.get("description") or None,
+        owner_name=str(owner_name) if owner_name else None,
+        tracks_count=tracks_meta.get("total") if isinstance(tracks_meta, dict) else None,
+        artwork_url=_first_image(item.get("images")),
+        external_url=ext_urls.get("spotify") or f"https://open.spotify.com/playlist/{pid}",
+        tracks=tracks,
+    )
+
+
+class SpotifyAdapter(BaseMusicAdapter):
+    """Adapter for Spotify Web API using user OAuth credentials (PKCE / refresh token)."""
+
+    service: ClassVar[Service] = Service.SPOTIFY
+    official: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        token: str | None = None,
+        *,
+        refresh_token: str | None = None,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        expires_at: float | None = None,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._token = token
+        self._refresh_token = refresh_token
+        self._client_id = client_id
+        self._client_secret = client_secret
+        self._expires_at = expires_at
+        self._owns_client = client is None
+        self._client = client or httpx.Client(timeout=10.0)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _can_refresh(self) -> bool:
+        return bool(self._refresh_token and self._client_id)
+
+    def _refresh_access_token(self) -> None:
+        if not self._can_refresh():
+            raise AdapterError(ErrorKind.AUTH_FAILED, "Требуется повторная авторизация в Spotify", 401)
+        data: dict[str, str] = {
+            "grant_type": "refresh_token",
+            "refresh_token": str(self._refresh_token),
+            "client_id": str(self._client_id),
+        }
+        if self._client_secret:
+            data["client_secret"] = self._client_secret
+        try:
+            resp = self._client.post(_TOKEN_URL, data=data)
+        except httpx.TimeoutException as exc:
+            raise AdapterError(ErrorKind.TIMEOUT, "Таймаут обновления токена Spotify") from exc
+        except httpx.RequestError as exc:
+            raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка сети Spotify: {exc}") from exc
+
+        if resp.status_code in (400, 401, 403):
+            raise AdapterError(ErrorKind.AUTH_FAILED, "Сессия Spotify истекла — перепривяжите аккаунт", resp.status_code)
+        if resp.status_code >= 400:
+            raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка Spotify ({resp.status_code})", resp.status_code)
+
+        payload = resp.json()
+        new_token = payload.get("access_token")
+        if not new_token:
+            raise AdapterError(ErrorKind.AUTH_FAILED, "Spotify не вернул access_token")
+        self._token = str(new_token)
+        if payload.get("refresh_token"):
+            self._refresh_token = str(payload["refresh_token"])
+        if payload.get("expires_in"):
+            self._expires_at = time.time() + int(payload["expires_in"])
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: Any = None,
+        allow_404: bool = False,
+    ) -> dict[str, Any] | None:
+        if (not self._token or (self._expires_at is not None and time.time() >= self._expires_at - 30)) and self._can_refresh():
+            self._refresh_access_token()
+
+        if not self._token:
+            raise AdapterError(ErrorKind.AUTH_FAILED, "Spotify не авторизован", 401)
+
+        url = f"{_API_BASE}{path}"
+        for attempt in range(2):
+            try:
+                resp = self._client.request(
+                    method,
+                    url,
+                    params=params,
+                    json=json_body,
+                    headers={"Authorization": f"Bearer {self._token}"},
+                )
+            except httpx.TimeoutException as exc:
+                raise AdapterError(ErrorKind.TIMEOUT, "Таймаут запроса к Spotify") from exc
+            except httpx.RequestError as exc:
+                raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка сети Spotify: {exc}") from exc
+
+            if resp.status_code == 401 and attempt == 0 and self._can_refresh():
+                self._refresh_access_token()
+                continue
+            if allow_404 and resp.status_code == 404:
+                return None
+            if resp.status_code == 401:
+                raise AdapterError(ErrorKind.AUTH_FAILED, "Токен Spotify недействителен", 401)
+            if resp.status_code == 403:
+                msg = ""
+                try:
+                    err_data = resp.json()
+                    if isinstance(err_data, dict) and isinstance(err_data.get("error"), dict):
+                        msg = str(err_data["error"].get("message") or "")
+                except Exception:  # noqa: BLE001
+                    msg = ""
+                if "country" in msg.lower():
+                    raise AdapterError(
+                        ErrorKind.UNAVAILABLE,
+                        "Spotify недоступен в текущем регионе (требуется VPN)",
+                        403,
+                    )
+                raise AdapterError(ErrorKind.AUTH_FAILED, "Недостаточно прав в Spotify", 403)
+            if resp.status_code == 429:
+                raise AdapterError(ErrorKind.RATE_LIMIT, "Превышен лимит запросов к Spotify", 429)
+            if resp.status_code >= 400:
+                detail = ""
+                try:
+                    err_data = resp.json()
+                    if isinstance(err_data, dict) and isinstance(err_data.get("error"), dict):
+                        detail = str(err_data["error"].get("message") or "")
+                except Exception:  # noqa: BLE001
+                    detail = ""
+                suffix = f": {detail}" if detail else ""
+                raise AdapterError(
+                    ErrorKind.UNAVAILABLE,
+                    f"Ошибка Spotify API ({resp.status_code}{suffix})",
+                    resp.status_code,
+                )
+
+            if resp.status_code == 204 or not resp.content:
+                return {}
+            return resp.json()
+
+        raise AdapterError(ErrorKind.AUTH_FAILED, "Не удалось обновить токен Spotify", 401)
+
+    def search(
+        self,
+        query: str,
+        types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
+        limit: int = 10,
+    ) -> SearchResultDTO:
+        spotify_types = ",".join(t.value for t in types) or "track"
+        data = self._request(
+            "GET",
+            "/search",
+            params={"q": query, "type": spotify_types, "limit": min(max(limit, 1), 10)},
+        ) or {}
+
+        tracks = tuple(
+            dt
+            for item in (data.get("tracks") or {}).get("items") or []
+            if (dt := _to_track(item))
+        ) if SearchType.TRACK in types else ()
+
+        artists = tuple(
+            da
+            for item in (data.get("artists") or {}).get("items") or []
+            if (da := _to_artist(item))
+        ) if SearchType.ARTIST in types else ()
+
+        albums = tuple(
+            dalb
+            for item in (data.get("albums") or {}).get("items") or []
+            if (dalb := _to_album(item))
+        ) if SearchType.ALBUM in types else ()
+
+        playlists = tuple(
+            dp
+            for item in (data.get("playlists") or {}).get("items") or []
+            if (dp := _to_playlist(item))
+        ) if SearchType.PLAYLIST in types else ()
+
+        return SearchResultDTO(
+            query=query,
+            tracks=tracks,
+            artists=artists,
+            albums=albums,
+            playlists=playlists,
+        )
+
+    def get_track(self, service_id: str) -> TrackDTO | None:
+        data = self._request("GET", f"/tracks/{service_id}", allow_404=True)
+        return _to_track(data)
+
+    def get_artist(self, service_id: str) -> ArtistDTO | None:
+        data = self._request("GET", f"/artists/{service_id}", allow_404=True)
+        return _to_artist(data)
+
+    def get_album(self, service_id: str) -> AlbumDTO | None:
+        data = self._request("GET", f"/albums/{service_id}", allow_404=True)
+        if not data:
+            return None
+        raw_items = (data.get("tracks") or {}).get("items") or []
+        tracks = tuple(dt for item in raw_items if (dt := _to_track(item, album_override=data)))
+        return _to_album(data, tracks=tracks or None)
+
+    def get_playlist(self, service_id: str) -> PlaylistDTO | None:
+        if service_id == "me:liked":
+            favs = self.get_user_favorites(limit=500)
+            return PlaylistDTO(
+                service=Service.SPOTIFY,
+                service_id="me:liked",
+                title="Любимые треки",
+                tracks_count=len(favs),
+                tracks=tuple(favs),
+            )
+
+        if service_id.startswith("album:"):
+            alb = self.get_album(service_id.removeprefix("album:"))
+            if not alb:
+                return None
+            return PlaylistDTO(
+                service=Service.SPOTIFY,
+                service_id=service_id,
+                title=alb.title,
+                owner_name=alb.artist,
+                tracks_count=alb.tracks_count,
+                artwork_url=alb.artwork_url,
+                external_url=alb.external_url,
+                tracks=alb.tracks,
+            )
+
+        data = self._request("GET", f"/playlists/{service_id}", allow_404=True)
+        if not data:
+            return None
+
+        tracks_page = data.get("tracks") or {}
+        raw_items = list(tracks_page.get("items") or [])
+        offset = len(raw_items)
+        while tracks_page.get("next") and len(raw_items) < 500:
+            next_page = self._request(
+                "GET",
+                f"/playlists/{service_id}/tracks",
+                params={"offset": offset, "limit": 100},
+                allow_404=True,
+            )
+            if not next_page:
+                break
+            page_items = next_page.get("items") or []
+            if not page_items:
+                break
+            raw_items.extend(page_items)
+            offset += len(page_items)
+            tracks_page = next_page
+
+        tracks = tuple(
+            dt
+            for entry in raw_items
+            if isinstance(entry, dict) and (dt := _to_track(entry.get("track")))
+        )
+        return _to_playlist(data, tracks=tracks)
+
+    def get_user_playlists(self, account_id: str | None = None, limit: int = 50) -> list[PlaylistDTO]:
+        result: list[PlaylistDTO] = []
+        offset = 0
+        while len(result) < limit:
+            page_limit = min(50, limit - len(result))
+            data = self._request("GET", "/me/playlists", params={"offset": offset, "limit": page_limit}) or {}
+            items = data.get("items") or []
+            for item in items:
+                if dp := _to_playlist(item):
+                    result.append(dp)
+            if not data.get("next") or len(items) < page_limit:
+                break
+            offset += len(items)
+
+        # Also include saved albums from user's Spotify library
+        alb_offset = 0
+        while len(result) < limit:
+            page_limit = min(50, limit - len(result))
+            data = self._request("GET", "/me/albums", params={"offset": alb_offset, "limit": page_limit}) or {}
+            items = data.get("items") or []
+            for entry in items:
+                alb_raw = entry.get("album") if isinstance(entry, dict) else None
+                if alb_dto := _to_album(alb_raw):
+                    result.append(
+                        PlaylistDTO(
+                            service=Service.SPOTIFY,
+                            service_id=f"album:{alb_dto.service_id}",
+                            title=alb_dto.title,
+                            owner_name=alb_dto.artist,
+                            tracks_count=alb_dto.tracks_count,
+                            artwork_url=alb_dto.artwork_url,
+                            external_url=alb_dto.external_url,
+                        )
+                    )
+            if not data.get("next") or len(items) < page_limit:
+                break
+            alb_offset += len(items)
+
+        return result[:limit]
+
+    def get_user_favorites(self, account_id: str | None = None, limit: int = 50) -> list[TrackDTO]:
+        result: list[TrackDTO] = []
+        offset = 0
+        while len(result) < limit:
+            page_limit = min(50, limit - len(result))
+            data = self._request("GET", "/me/tracks", params={"offset": offset, "limit": page_limit}) or {}
+            items = data.get("items") or []
+            for entry in items:
+                if isinstance(entry, dict) and (dt := _to_track(entry.get("track"), liked=True)):
+                    result.append(dt)
+            if not data.get("next") or len(items) < page_limit:
+                break
+            offset += len(items)
+        return result[:limit]
+
+    def set_track_like(self, service_id: str, liked: bool) -> bool:
+        method = "PUT" if liked else "DELETE"
+        self._request(method, "/me/tracks", json_body={"ids": [service_id]})
+        return True
+
+    @classmethod
+    def create_from_credentials(
+        cls,
+        token: str | None = None,
+        extra_data: str | None = None,
+    ) -> BaseMusicAdapter | None:
+        extra: dict[str, Any] = {}
+        if extra_data:
+            try:
+                parsed = json.loads(extra_data)
+                if isinstance(parsed, dict):
+                    extra = parsed
+            except json.JSONDecodeError:
+                log.warning("Invalid JSON in Spotify extra_data")
+
+        refresh_token = extra.get("refresh_token")
+        client_id = extra.get("client_id")
+        client_secret = extra.get("client_secret")
+        expires_at = extra.get("expires_at")
+
+        if not token and not (refresh_token and client_id):
+            return None
+
+        return cls(
+            token=token,
+            refresh_token=str(refresh_token) if refresh_token else None,
+            client_id=str(client_id) if client_id else None,
+            client_secret=str(client_secret) if client_secret else None,
+            expires_at=float(expires_at) if expires_at is not None else None,
+        )
