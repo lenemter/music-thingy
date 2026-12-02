@@ -1,6 +1,10 @@
 from pathlib import Path
+from typing import Self
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DEFAULT_SECRET_KEY = "dev-secret-key-change-in-prod-music-thingy-secret-token"
 
 
 class Settings(BaseSettings):
@@ -15,7 +19,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
 
     # Security
-    SECRET_KEY: str = "dev-secret-key-change-in-prod-music-thingy-secret-token"
+    SECRET_KEY: str = _DEFAULT_SECRET_KEY
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
@@ -56,6 +60,12 @@ class Settings(BaseSettings):
         "http://127.0.0.1:3000",
         "http://localhost:8000",
     ]
+
+    @model_validator(mode="after")
+    def _validate_production_secret(self) -> Self:
+        if not self.DEBUG and (not self.SECRET_KEY or self.SECRET_KEY == _DEFAULT_SECRET_KEY):
+            raise ValueError("SECRET_KEY must be set to a non-default value when DEBUG is False")
+        return self
 
     @property
     def upload_dir_path(self) -> Path:

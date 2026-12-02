@@ -11,9 +11,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import get_current_user, get_optional_current_user
 from app.config import settings
+from app.core.crypto import decrypt_secret
 from app.core.streaming import verify_service_stream_signature
 from app.core.tracks import (
     build_tracks_from_records,
+    decrypt_service_account,
     get_local_adapter,
     get_source_code,
     get_user_adapter,
@@ -101,8 +103,8 @@ async def _sync_track_like(
         service=service,
         service_id=service_id,
         liked=liked,
-        token=acc.token,
-        extra_data=acc.extra_data,
+        token=decrypt_secret(acc.token),
+        extra_data=decrypt_secret(acc.extra_data),
         account_id=acc.account_id,
     )
 
@@ -146,7 +148,11 @@ async def search_music(
         # Build custom user adapters
         for s_enum, acc in user_accounts.items():
             if acc.is_active:
-                adapter = aggregator.create_user_adapter(s_enum, token=acc.token, extra_data=acc.extra_data)
+                adapter = aggregator.create_user_adapter(
+                    s_enum,
+                    token=decrypt_secret(acc.token),
+                    extra_data=decrypt_secret(acc.extra_data),
+                )
                 if adapter:
                     user_adapters[s_enum] = adapter
 
@@ -222,7 +228,7 @@ async def get_my_playlists(
         UserServiceAccount.is_active == True,
     )
     res = await db.exec(stmt)
-    accounts = res.all()
+    accounts = [decrypt_service_account(acc) for acc in res.all()]
 
     pls, errors = await aggregator.get_all_user_playlists(accounts)
     hidden_keys = await _get_hidden_playlist_keys(db, current_user.id)
@@ -258,7 +264,7 @@ async def get_my_favorites(
         UserServiceAccount.is_active == True,
     )
     res = await db.exec(stmt)
-    accounts = res.all()
+    accounts = [decrypt_service_account(acc) for acc in res.all()]
 
     tracks, errors = await aggregator.get_all_user_favorites(accounts, limit=limit)
     all_tracks: list[TrackRead] = []
@@ -308,7 +314,7 @@ async def get_my_liked(
         UserServiceAccount.is_active == True,
     )
     res_acc = await db.exec(stmt_acc)
-    accounts = res_acc.all()
+    accounts = [decrypt_service_account(acc) for acc in res_acc.all()]
 
     service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=limit + offset)
     for t in service_tracks:

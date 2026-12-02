@@ -92,7 +92,7 @@ def _upload_to_user_file_read(u: UserUpload) -> UserFileRead:
     if u.cover_template:
         cover_val: str | None = u.cover_template
     elif u.cover_file:
-        cover_val = f"/api/uploads/{u.id}/cover"
+        cover_val = f"/api/uploads/{u.id}/cover?sig={sig}"
     else:
         cover_val = None
 
@@ -402,6 +402,30 @@ async def delete_upload(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _authorize_upload_access(
+    upload: UserUpload,
+    sig: str | None,
+    token: str | None,
+    access_token_cookie: str | None,
+    current_user: User | None,
+) -> None:
+    if sig and verify_stream_signature(upload.id or 0, upload.user_id, sig):
+        return
+    if current_user and current_user.id == upload.user_id:
+        return
+    for raw_token in (token, access_token_cookie):
+        if not raw_token:
+            continue
+        with contextlib.suppress(HTTPException, ValueError, TypeError):
+            payload = decode_token(raw_token)
+            if payload.get("type") == "access" and int(payload.get("sub", 0)) == upload.user_id:
+                return
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Необходима авторизация или действительная подпись для доступа к файлу",
+    )
+
+
 @router.get("/{upload_id}/stream")
 async def stream_upload_audio(
     upload_id: int,
@@ -429,36 +453,7 @@ async def stream_upload_audio(
             detail="Аудиозапись не найдена",
         )
 
-    # Authorization verification
-    authorized = False
-
-    # 1. Signature check
-    if sig and verify_stream_signature(upload.id or 0, upload.user_id, sig):
-        authorized = True
-
-    # 2. Bearer header check
-    if not authorized and current_user and current_user.id == upload.user_id:
-        authorized = True
-
-    # 3. Query token check
-    if not authorized and token:
-        with contextlib.suppress(HTTPException, ValueError, TypeError):
-            payload = decode_token(token)
-            if payload.get("type") == "access" and int(payload.get("sub", 0)) == upload.user_id:
-                authorized = True
-
-    # 4. Cookie check
-    if not authorized and access_token_cookie:
-        with contextlib.suppress(HTTPException, ValueError, TypeError):
-            payload = decode_token(access_token_cookie)
-            if payload.get("type") == "access" and int(payload.get("sub", 0)) == upload.user_id:
-                authorized = True
-
-    if not authorized:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Необходима авторизация или действительная подпись для воспроизведения аудио",
-        )
+    _authorize_upload_access(upload, sig, token, access_token_cookie, current_user)
 
     audio_path = settings.upload_dir_path / upload.filename
     if not audio_path.exists():
@@ -478,6 +473,10 @@ async def stream_upload_audio(
 async def get_upload_cover(
     upload_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
+    sig: str | None = Query(None, description="HMAC signature for cover access"),
+    token: str | None = Query(None, description="Optional JWT access token via query string"),
+    access_token_cookie: str | None = Cookie(None, alias="access_token"),
+    current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> FileResponse:
     """Serve the cover image for an uploaded track."""
     stmt = select(UserUpload).where(UserUpload.id == upload_id)
@@ -488,6 +487,8 @@ async def get_upload_cover(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Обложка не найдена",
         )
+
+    _authorize_upload_access(upload, sig, token, access_token_cookie, current_user)
 
     cover_path = _get_covers_dir() / upload.cover_file
     if not cover_path.exists():

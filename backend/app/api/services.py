@@ -13,6 +13,7 @@ from ytmusicapi.auth.oauth import OAuthCredentials
 
 from app.api.deps import get_current_user
 from app.config import settings
+from app.core.crypto import encrypt_secret
 from app.database import get_db
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
@@ -64,22 +65,26 @@ async def _upsert_service_account(
     )
     acc = (await db.exec(stmt)).first()
 
+    enc_token = encrypt_secret(token)
+    enc_refresh = encrypt_secret(refresh_token)
+    enc_extra = encrypt_secret(extra_data)
+
     if not acc:
         acc = UserServiceAccount(
             user_id=user_id,
             service=service,
             is_active=is_active,
-            token=token,
-            refresh_token=refresh_token,
-            extra_data=extra_data,
+            token=enc_token,
+            refresh_token=enc_refresh,
+            extra_data=enc_extra,
             account_name=account_name,
             account_id=account_id,
         )
     else:
         if overwrite_token:
-            acc.token = token
-        acc.refresh_token = refresh_token or acc.refresh_token
-        acc.extra_data = extra_data or acc.extra_data
+            acc.token = enc_token
+        acc.refresh_token = enc_refresh or acc.refresh_token
+        acc.extra_data = enc_extra or acc.extra_data
         acc.account_name = account_name or acc.account_name
         acc.account_id = account_id or acc.account_id
         acc.is_active = is_active
