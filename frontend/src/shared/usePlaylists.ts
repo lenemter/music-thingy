@@ -168,11 +168,12 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     const activeServiceErrors = email && onlineKey !== "" ? serviceErrors : [];
     const activeIsLoading = Boolean(email && onlineKey !== "" && isLoading);
 
+    const likedTracks = useMemo(() => selectLikedTracks(likesState), [likesState]);
+    const likedKeys = useMemo(() => new Set(likedTracks.map(getTrackKey)), [likedTracks]);
+
     const playlists = useMemo(() => {
         const result: LibraryPlaylist[] = [];
 
-        const likedTracks = selectLikedTracks(likesState);
-        const likedKeys = new Set(likedTracks.map(getTrackKey));
         const liked = resolveTracks(likedTracks, files, offline, likedKeys).map((track) => ({ ...track, liked: true }));
         result.push({
             id: LIKED_PLAYLIST_ID,
@@ -225,12 +226,11 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         }
 
         return result;
-    }, [likesState, userPlaylists, files, activeServicePlaylists, offline]);
+    }, [likedTracks, likedKeys, userPlaylists, files, activeServicePlaylists, offline]);
 
     const recentTracks = useMemo(() => {
-        const likedKeys = new Set(selectLikedTracks(likesState).map(getTrackKey));
         return resolveTracks(historyTracks, files, offline, likedKeys).slice(0, RECENT_COUNT);
-    }, [historyTracks, files, offline, likesState]);
+    }, [historyTracks, files, offline, likedKeys]);
 
     const continuePlaylists = useMemo(() => {
         return [...playlists]
