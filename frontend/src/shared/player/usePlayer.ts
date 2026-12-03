@@ -9,6 +9,12 @@ import type { EngineEvents, PlayerEngine } from "./types.ts";
 
 export type RepeatMode = "off" | "one"
 
+export type PlaybackEvent = {
+    type: "start" | "complete" | "skip"
+    track: Track
+    listenedSeconds: number
+}
+
 const UPCOMING_COUNT = 3;
 
 function shuffleTracks(tracks: Track[]) {
@@ -68,6 +74,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
     const originalOrderRef = useRef<Track[]>(initialQueue);
     const trimPreviewRef = useRef<Trim | null | undefined>(undefined);
     const trimHoldRef = useRef(false);
+    const onPlaybackEventRef = useRef<((event: PlaybackEvent) => void) | null>(null);
 
     function effectiveTrim(track: Track | undefined): Trim | null {
         return trimPreviewRef.current !== undefined ? trimPreviewRef.current : getTrim(track);
@@ -111,6 +118,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         setError("");
         setExternalUrl(undefined);
         setIsLoading(true);
+        onPlaybackEventRef.current?.({ type: "start", track, listenedSeconds: 0 });
 
         let trimEndFired = false;
         let isEnginePlaying = false;
@@ -280,6 +288,13 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
     }
 
     function next() {
+        if (currentTrack) {
+            const listened = lastTimeRef.current.time;
+            const skipThreshold = Math.min(20, Math.max(5, (currentTrack.duration || 60) * 0.5));
+            if (listened < skipThreshold) {
+                onPlaybackEventRef.current?.({ type: "skip", track: currentTrack, listenedSeconds: listened });
+            }
+        }
         const nextIndex = getNextIndex();
         if (nextIndex !== null) {
             startTrack(queue, nextIndex);
@@ -301,6 +316,13 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
     }
 
     function handleEnded() {
+        if (currentTrack) {
+            onPlaybackEventRef.current?.({
+                type: "complete",
+                track: currentTrack,
+                listenedSeconds: lastTimeRef.current.time || currentTrack.duration || 0,
+            });
+        }
         if (repeat === "one") {
             seek(trackStart());
             engineRef.current?.play();
@@ -338,6 +360,10 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         if (extend) {
             setQueue(withUpcoming(queue, index));
         }
+    }
+
+    function setOnPlaybackEvent(handler: ((event: PlaybackEvent) => void) | null) {
+        onPlaybackEventRef.current = handler;
     }
 
     function clearUpcoming() {
@@ -441,6 +467,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         index,
         isEndless: extendRef.current !== null,
         setExtend,
+        setOnPlaybackEvent,
         setTrimPreview,
         setTrimHold,
         playAt,

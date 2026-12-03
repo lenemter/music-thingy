@@ -1,5 +1,7 @@
 import type { Track } from "./types.ts";
 import {
+    clearListeningHistory,
+    deleteTrackFromHistory,
     fetchListeningHistory,
     fetchPlaylistPlays,
     loadUser,
@@ -88,6 +90,25 @@ export function addToHistory(track: Track) {
     tracksStore.set(mergeTracks([entry], tracksStore.get()));
 
     recordTrackPlay(ref).catch(() => undefined);
+}
+
+export async function removeFromHistory(track: Track): Promise<void> {
+    const key = getTrackKey(track);
+    pendingTracks = pendingTracks.filter((item) => getTrackKey(item) !== key);
+    tracksStore.set(tracksStore.get().filter((item) => getTrackKey(item) !== key));
+    if (!loadUser() || !track.service || !track.serviceId) {
+        return;
+    }
+    await deleteTrackFromHistory(track.service, track.serviceId);
+}
+
+export async function clearAllHistory(): Promise<void> {
+    pendingTracks = [];
+    tracksStore.clear();
+    if (!loadUser()) {
+        return;
+    }
+    await clearListeningHistory();
 }
 
 export const getPlaylistPlays = playsStore.get;

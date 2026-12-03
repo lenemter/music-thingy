@@ -21,10 +21,11 @@ type TrackRowProps = {
     services: Service[]
     onPlay: (track: Track) => void
     onRemove?: (track: Track) => void
+    removeTitle?: string
     onUnavailableClick?: (track: Track) => void
 }
 
-function TrackRow({ track, number, isPlaying, services, onPlay, onRemove, onUnavailableClick }: TrackRowProps) {
+function TrackRow({ track, number, isPlaying, services, onPlay, onRemove, removeTitle = "Убрать из плейлиста", onUnavailableClick }: TrackRowProps) {
     const [isLiked, setIsLiked] = useState(track.liked === true);
 
     function getTagTitle(code: string) {
@@ -99,7 +100,7 @@ function TrackRow({ track, number, isPlaying, services, onPlay, onRemove, onUnav
             {onRemove && (
                 <button
                     className="icon-button file-delete"
-                    title="Убрать из плейлиста"
+                    title={removeTitle}
                     onClick={(event) => {
                         event.stopPropagation();
                         onRemove(track);

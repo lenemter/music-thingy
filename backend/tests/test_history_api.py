@@ -90,3 +90,31 @@ def test_playlist_plays_upsert_and_isolation(client: TestClient):
     # User B should not see User A's history or playlist plays
     assert client.get("/api/history/playlists", headers=headers_b).json() == []
     assert client.get("/api/history/tracks", headers=headers_b).json() == []
+
+
+def test_delete_history_track_and_clear(client: TestClient):
+    headers = _auth_headers(client, "hist_del@example.com")
+
+    for sid in ("t1", "t2", "t3"):
+        res = client.post(
+            "/api/history/tracks",
+            json={"service": "youtube", "service_id": sid, "title": f"Song {sid}", "artist": "Art", "duration": 120},
+            headers=headers,
+        )
+        assert res.status_code == 204
+        fb = client.post(
+            "/api/recommendations/feedback",
+            json={"service": "youtube", "service_id": sid, "action": "play_complete", "title": f"Song {sid}", "artist": "Art"},
+            headers=headers,
+        )
+        assert fb.status_code == 200
+
+    del_one = client.delete("/api/history/tracks/youtube/t2", headers=headers)
+    assert del_one.status_code == 204
+
+    remaining = [t["service_id"] for t in client.get("/api/history/tracks", headers=headers).json()]
+    assert remaining == ["t3", "t1"]
+
+    clear_all = client.delete("/api/history/tracks", headers=headers)
+    assert clear_all.status_code == 204
+    assert client.get("/api/history/tracks", headers=headers).json() == []

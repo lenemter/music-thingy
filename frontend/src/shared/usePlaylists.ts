@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { fetchDailyWave, fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
 import { showToast } from "./toast.ts";
 import { syncLikes } from "./likesSync.ts";
 import { clearLikedCache, getTrackKey, selectLikedTracks, useLikesState } from "./favorites.ts";
@@ -7,11 +7,11 @@ import { clearUserPlaylistsCache, syncUserPlaylists, useUserPlaylists } from "./
 import { clearHistoryCache, syncHistory, useHistoryTracks, usePlaylistPlays } from "./history.ts";
 import { clearTrimsCache, syncTrims } from "./player/trims.ts";
 import { seededShuffle } from "./waveStream.ts";
-import { trackFromFile } from "./music/convert.ts";
+import { trackFromFile, trackFromRead } from "./music/convert.ts";
 import { getServiceName } from "./music/services.ts";
 import { coverUrl } from "./coverTemplates.ts";
 import { plural, trackCount } from "./format.ts";
-import type { PlaylistRead, ServiceError, ServiceId } from "./music/types.ts";
+import type { PlaylistRead, ServiceError, ServiceId, WaveResponse } from "./music/types.ts";
 import type { Service, Track, User, UserFile } from "./types.ts";
 
 export const LIKED_PLAYLIST_ID = "liked";
@@ -91,6 +91,8 @@ export function usePlaylists(user: User | null, services: Service[], files: User
     const [servicePlaylists, setServicePlaylists] = useState<PlaylistRead[]>([]);
     const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [isLoading, setIsLoading] = useState(false);
+    const [remoteWaveState, setRemoteWaveState] = useState<{ email: string, data: WaveResponse } | null>(null);
+    const remoteWave = email && remoteWaveState?.email === email ? remoteWaveState.data : null;
     const online = services.filter((service) => service.online).map((service) => service.id);
     const onlineKey = online.join(",");
     const offline = useMemo(
@@ -127,6 +129,35 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             syncTrims();
         } else {
             clearTrimsCache();
+        }
+    }, [email]);
+
+    useEffect(() => {
+        if (!email || !servicesReady) {
+            return;
+        }
+        let isCancelled = false;
+        fetchDailyWave(30, false)
+            .then((data) => {
+                if (!isCancelled) {
+                    setRemoteWaveState({ email, data });
+                }
+            })
+            .catch(() => {});
+        return () => {
+            isCancelled = true;
+        };
+    }, [email, servicesReady]);
+
+    const refreshWave = useCallback(async (forceRefresh = true) => {
+        if (!email) {
+            return;
+        }
+        try {
+            const data = await fetchDailyWave(30, forceRefresh);
+            setRemoteWaveState({ email, data });
+        } catch {
+            // Keep existing wave if refresh fails
         }
     }, [email]);
 
@@ -245,7 +276,30 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             .slice(0, CONTINUE_COUNT);
     }, [playlists, playlistPlays]);
 
-    const wave = useMemo(() => buildWave(playlists, recentTracks, historyTracks), [playlists, recentTracks, historyTracks]);
+    const localWave = useMemo(() => buildWave(playlists, recentTracks, historyTracks), [playlists, recentTracks, historyTracks]);
+
+    const wave = useMemo<DailyWave>(() => {
+        if (!remoteWave || remoteWave.tracks.length === 0) {
+            return localWave;
+        }
+        const resolved = resolveTracks(
+            remoteWave.tracks.map(trackFromRead),
+            files,
+            offline,
+            likedKeys,
+        );
+        if (resolved.length === 0) {
+            return localWave;
+        }
+        return {
+            seed: remoteWave.seed,
+            date: remoteWave.date,
+            title: remoteWave.title,
+            description: remoteWave.description,
+            tracks: resolved,
+            duration: sumDuration(resolved) || remoteWave.duration,
+        };
+    }, [remoteWave, localWave, files, offline, likedKeys]);
 
     async function togglePlaylistHidden(service: ServiceId, serviceId: string, hidden: boolean) {
         const update = (value: boolean) => {
@@ -277,6 +331,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         recentTracks,
         continuePlaylists,
         wave,
+        refreshWave,
         togglePlaylistHidden,
     };
 }

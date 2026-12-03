@@ -12,7 +12,9 @@ from app.api.deps import get_current_active_user
 from app.core.tracks import build_tracks_from_records, resolve_track_snapshot
 from app.database import get_db
 from app.models.history import UserListeningHistory, UserPlaylistHistory
+from app.models.recommendation import UserTrackSignal, UserWaveCache
 from app.models.user import User
+from app.schemas.common import ServiceId, ServiceName
 from app.schemas.history import PlaylistPlayRead, PlaylistPlayRequest
 from app.schemas.music import TrackRead
 from app.schemas.playlist import TrackRef
@@ -94,6 +96,59 @@ async def record_track_play(
             delete(UserListeningHistory).where(col(UserListeningHistory.id).in_(overflow_ids))
         )
 
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/tracks/{service}/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_track_from_history(
+    service: ServiceName,
+    service_id: ServiceId,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    """Remove a track from listening history and clear its recommendation signals and wave cache."""
+    assert current_user.id is not None
+    await db.exec(
+        delete(UserListeningHistory).where(
+            col(UserListeningHistory.user_id) == current_user.id,
+            col(UserListeningHistory.service) == service,
+            col(UserListeningHistory.service_id) == service_id,
+        )
+    )
+    await db.exec(
+        delete(UserTrackSignal).where(
+            col(UserTrackSignal.user_id) == current_user.id,
+            col(UserTrackSignal.service) == service,
+            col(UserTrackSignal.service_id) == service_id,
+        )
+    )
+    await db.exec(
+        delete(UserWaveCache).where(col(UserWaveCache.user_id) == current_user.id)
+    )
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/tracks", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_listening_history(
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    """Clear all listening history, non-dislike track signals, and cached wave."""
+    assert current_user.id is not None
+    await db.exec(
+        delete(UserListeningHistory).where(col(UserListeningHistory.user_id) == current_user.id)
+    )
+    await db.exec(
+        delete(UserTrackSignal).where(
+            col(UserTrackSignal.user_id) == current_user.id,
+            col(UserTrackSignal.disliked) == False,
+        )
+    )
+    await db.exec(
+        delete(UserWaveCache).where(col(UserWaveCache.user_id) == current_user.id)
+    )
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
