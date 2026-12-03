@@ -247,6 +247,55 @@ def test_spotify_adapter_paginates_album_tracks():
     assert client.request.call_count == 2
 
 
+def test_spotify_adapter_uses_playlist_snapshot_cache():
+    client = MagicMock(spec=httpx.Client)
+    pl_payload = {
+        "id": "pl_snap",
+        "name": "Cached Mix",
+        "snapshot_id": "snap_v1",
+        "owner": {"display_name": "Leo"},
+        "tracks": {
+            "total": 2,
+            "items": [
+                {"track": {"id": "t1", "name": "One", "artists": [{"name": "A"}]}},
+            ],
+            "next": "https://api.spotify.com/v1/playlists/pl_snap/tracks?offset=1",
+        },
+    }
+    page2_payload = {
+        "items": [{"track": {"id": "t2", "name": "Two", "artists": [{"name": "A"}]}}],
+        "next": None,
+    }
+    client.request.side_effect = [
+        _mock_response(200, pl_payload),
+        _mock_response(200, page2_payload),
+        _mock_response(200, pl_payload),
+    ]
+
+    adapter = SpotifyAdapter(token="tok", client=client)
+    first = adapter.get_playlist("pl_snap")
+    second = adapter.get_playlist("pl_snap")
+    assert first is not None and len(first.tracks) == 2
+    assert second is not None and len(second.tracks) == 2
+    # Second call matched snapshot_id and skipped /tracks pagination
+    assert client.request.call_count == 3
+
+
+def test_spotify_adapter_formats_retry_after_on_429():
+    client = MagicMock(spec=httpx.Client)
+    client.request.return_value = httpx.Response(
+        429,
+        headers={"Retry-After": "3600"},
+        json={"error": {"status": 429, "message": "Too many requests"}},
+    )
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    with pytest.raises(AdapterError) as exc:
+        adapter.get_track("tr1")
+    assert exc.value.kind == ErrorKind.RATE_LIMIT
+    assert "через 1 ч" in str(exc.value)
+
+
 def test_spotify_oauth_exchange_and_token_endpoint(client: TestClient):
     from tests.test_music_api import get_auth_headers
 

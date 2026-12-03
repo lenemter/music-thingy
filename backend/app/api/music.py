@@ -51,6 +51,7 @@ from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
 from services.music.base import BaseMusicAdapter
 from services.music.dto import (
+    PlaylistDTO,
     SearchType,
     Service,
     TrackDTO,
@@ -62,9 +63,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/music", tags=["music"])
 
+_LIBRARY_CACHE_TTL = 60.0
 _LIKED_FAVORITES_CACHE: dict[
-    tuple[int, tuple[tuple[str, str | None], ...]],
+    tuple[int, str, tuple[tuple[str, str | None, str | None], ...]],
     tuple[float, int, list[TrackDTO]],
+] = {}
+_USER_PLAYLISTS_CACHE: dict[
+    tuple[int, str, tuple[tuple[str, str | None, str | None], ...]],
+    tuple[float, list[PlaylistDTO]],
 ] = {}
 
 
@@ -244,7 +250,18 @@ async def get_my_playlists(
     res = await db.exec(stmt)
     accounts = [decrypt_service_account(acc) for acc in res.all()]
 
-    pls, errors = await aggregator.get_all_user_playlists(accounts)
+    assert current_user.id is not None
+    cache_key = (current_user.id, current_user.email, tuple((a.service.value, a.account_id, a.token) for a in accounts))
+    now = time.monotonic()
+    cached_pls = _USER_PLAYLISTS_CACHE.get(cache_key) if accounts else None
+    if cached_pls and (now - cached_pls[0]) < _LIBRARY_CACHE_TTL:
+        pls, errors = cached_pls[1], []
+    else:
+        pls, errors = await aggregator.get_all_user_playlists(accounts)
+        if accounts and not errors:
+            if len(_USER_PLAYLISTS_CACHE) > 200:
+                _USER_PLAYLISTS_CACHE.clear()
+            _USER_PLAYLISTS_CACHE[cache_key] = (now, pls)
     hidden_keys = await _get_hidden_playlist_keys(db, current_user.id)
     return MyPlaylistsResponse(
         items=[
@@ -330,18 +347,19 @@ async def get_my_liked(
     res_acc = await db.exec(stmt_acc)
     accounts = [decrypt_service_account(acc) for acc in res_acc.all()]
 
-    cache_key = (current_user.id, tuple((a.service.value, a.account_id) for a in accounts))
+    cache_key = (current_user.id, current_user.email, tuple((a.service.value, a.account_id, a.token) for a in accounts))
     now = time.monotonic()
-    cached = _LIKED_FAVORITES_CACHE.get(cache_key)
+    cached = _LIKED_FAVORITES_CACHE.get(cache_key) if accounts else None
     needed = limit + offset
-    if offset > 0 and cached and (now - cached[0]) < 30.0 and (cached[1] >= needed or len(cached[2]) < cached[1]):
+    if cached and (now - cached[0]) < _LIBRARY_CACHE_TTL and (cached[1] >= needed or len(cached[2]) < cached[1]):
         service_tracks = cached[2]
     else:
         fetch_limit = max(needed, 500) if offset == 0 else needed
         service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=fetch_limit)
-        if len(_LIKED_FAVORITES_CACHE) > 200:
-            _LIKED_FAVORITES_CACHE.clear()
-        _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
+        if accounts:
+            if len(_LIKED_FAVORITES_CACHE) > 200:
+                _LIKED_FAVORITES_CACHE.clear()
+            _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
     for t in service_tracks:
         key = f"{t.service.value}:{t.service_id}"
         if key not in seen_keys:
