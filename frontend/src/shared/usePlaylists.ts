@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { fetchMyPlaylists, hideServicePlaylist, unhideServicePlaylist } from "./api.ts";
+import { showToast } from "./toast.ts";
 import { syncLikes } from "./likesSync.ts";
 import { clearLikedCache, getTrackKey, selectLikedTracks, useLikesState } from "./favorites.ts";
 import { clearUserPlaylistsCache, syncUserPlaylists, useUserPlaylists } from "./playlists.ts";
@@ -148,7 +149,11 @@ export function usePlaylists(user: User | null, services: Service[], files: User
             if (playlistsResult.status === "fulfilled") {
                 const { items, errors } = playlistsResult.value;
                 setServicePlaylists(items.map((item) => ({ ...item, tracks: null })));
-                setServiceErrors(errors ?? []);
+                const nextErrors = errors ?? [];
+                setServiceErrors(nextErrors);
+                if (nextErrors.length > 0) {
+                    showToast(nextErrors.map((err) => err.message).join(" • "));
+                }
             } else {
                 setServicePlaylists([]);
                 setServiceErrors([]);

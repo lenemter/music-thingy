@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Annotated
 
 import httpx
@@ -24,7 +26,7 @@ from app.core.tracks import (
     yandex_proxy_url,
 )
 from app.database import get_db
-from app.models.like import UserLike
+from app.models.like import UserLike, UserServiceFavorite, UserServiceFavoriteSync
 from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
@@ -51,20 +53,27 @@ from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
 from services.music.base import BaseMusicAdapter
 from services.music.dto import (
+    PlaylistDTO,
     SearchType,
     Service,
     TrackDTO,
     stable_numeric_id,
 )
 from services.music.local import LocalFilesAdapter
+from services.music.spotify import SpotifyAdapter
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/music", tags=["music"])
 
+_LIBRARY_CACHE_TTL = 60.0
 _LIKED_FAVORITES_CACHE: dict[
-    tuple[int, tuple[tuple[str, str | None], ...]],
+    tuple[int, str, tuple[tuple[str, str | None, str | None], ...]],
     tuple[float, int, list[TrackDTO]],
+] = {}
+_USER_PLAYLISTS_CACHE: dict[
+    tuple[int, str, tuple[tuple[str, str | None, str | None], ...]],
+    tuple[float, list[PlaylistDTO]],
 ] = {}
 
 
@@ -80,12 +89,10 @@ async def _get_hidden_playlist_keys(db: AsyncSession, user_id: int | None) -> se
 
 
 async def _sync_track_like(
-    db: AsyncSession,
-    user: User,
+    adapter: BaseMusicAdapter | None,
     service: Service,
     service_id: ServiceId,
     liked: bool,
-    adapter: BaseMusicAdapter | None = None,
 ) -> bool:
     if isinstance(adapter, LocalFilesAdapter):
         return await aggregator.set_track_like(
@@ -94,25 +101,7 @@ async def _sync_track_like(
             liked=liked,
             adapter=adapter,
         )
-    if not settings.SYNC_SERVICE_LIKES:
-        return False
-    stmt_acc = select(UserServiceAccount).where(
-        UserServiceAccount.user_id == user.id,
-        UserServiceAccount.service == service,
-        UserServiceAccount.is_active == True,
-    )
-    res_acc = await db.exec(stmt_acc)
-    acc = res_acc.first()
-    if not acc or not (acc.token or acc.extra_data):
-        return False
-    return await aggregator.set_track_like(
-        service=service,
-        service_id=service_id,
-        liked=liked,
-        token=decrypt_secret(acc.token),
-        extra_data=decrypt_secret(acc.extra_data),
-        account_id=acc.account_id,
-    )
+    return False
 
 
 @router.get("/services", response_model=list[ServiceStatusRead])
@@ -244,7 +233,18 @@ async def get_my_playlists(
     res = await db.exec(stmt)
     accounts = [decrypt_service_account(acc) for acc in res.all()]
 
-    pls, errors = await aggregator.get_all_user_playlists(accounts)
+    assert current_user.id is not None
+    cache_key = (current_user.id, current_user.email, tuple((a.service.value, a.account_id, a.token) for a in accounts))
+    now = time.monotonic()
+    cached_pls = _USER_PLAYLISTS_CACHE.get(cache_key) if accounts else None
+    if cached_pls and (now - cached_pls[0]) < _LIBRARY_CACHE_TTL:
+        pls, errors = cached_pls[1], []
+    else:
+        pls, errors = await aggregator.get_all_user_playlists(accounts)
+        if accounts and not errors:
+            if len(_USER_PLAYLISTS_CACHE) > 200:
+                _USER_PLAYLISTS_CACHE.clear()
+            _USER_PLAYLISTS_CACHE[cache_key] = (now, pls)
     hidden_keys = await _get_hidden_playlist_keys(db, current_user.id)
     return MyPlaylistsResponse(
         items=[
@@ -301,6 +301,143 @@ async def get_my_favorites(
     )
 
 
+async def _sync_spotify_favorites(
+    db: AsyncSession,
+    user_id: int,
+    account: object,
+) -> list[TrackRead]:
+    """Incrementally sync Spotify saved tracks into local DB and return active favorites."""
+    sync_stmt = select(UserServiceFavoriteSync).where(
+        UserServiceFavoriteSync.user_id == user_id,
+        UserServiceFavoriteSync.service == Service.SPOTIFY,
+    )
+    sync_row = (await db.exec(sync_stmt)).first()
+
+    now_dt = datetime.now(UTC)
+    is_fresh = False
+    if sync_row is not None:
+        synced_at = sync_row.synced_at
+        if synced_at.tzinfo is None:
+            synced_at = synced_at.replace(tzinfo=UTC)
+        is_fresh = (now_dt - synced_at).total_seconds() < _LIBRARY_CACHE_TTL
+
+    if not is_fresh:
+        adapter = aggregator.create_user_adapter(
+            Service.SPOTIFY,
+            token=getattr(account, "token", None),
+            extra_data=getattr(account, "extra_data", None),
+        )
+        if isinstance(adapter, SpotifyAdapter):
+            try:
+                items, new_latest, new_total, is_full_sync = await asyncio.to_thread(
+                    adapter.sync_user_favorites,
+                    sync_row.latest_added_at if sync_row else None,
+                    sync_row.remote_total if sync_row else None,
+                    500,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Spotify favorites sync failed, using local copy: %s", exc)
+            else:
+                existing_rows = list(
+                    (
+                        await db.exec(
+                            select(UserServiceFavorite).where(
+                                UserServiceFavorite.user_id == user_id,
+                                UserServiceFavorite.service == Service.SPOTIFY,
+                            )
+                        )
+                    ).all()
+                )
+                by_sid = {r.service_id: r for r in existing_rows}
+
+                if is_full_sync:
+                    unliked_ids = {r.service_id for r in existing_rows if r.unliked}
+                    for r in existing_rows:
+                        await db.delete(r)
+                    seen_sids: set[str] = set()
+                    for idx, (t, added_at) in enumerate(items):
+                        if t.service_id in seen_sids:
+                            continue
+                        seen_sids.add(t.service_id)
+                        db.add(
+                            UserServiceFavorite(
+                                user_id=user_id,
+                                service=Service.SPOTIFY,
+                                service_id=t.service_id,
+                                title=t.title,
+                                artist=t.artist_display,
+                                cover=str(t.artwork_url) if t.artwork_url else None,
+                                duration=t.duration_seconds,
+                                added_at=added_at,
+                                position=idx,
+                                unliked=t.service_id in unliked_ids,
+                            )
+                        )
+                elif items:
+                    shift = len(items)
+                    for r in existing_rows:
+                        r.position += shift
+                    seen_new: set[str] = set()
+                    for idx, (t, added_at) in enumerate(items):
+                        if t.service_id in seen_new:
+                            continue
+                        seen_new.add(t.service_id)
+                        if t.service_id in by_sid:
+                            row = by_sid[t.service_id]
+                            row.title = t.title
+                            row.artist = t.artist_display
+                            row.cover = str(t.artwork_url) if t.artwork_url else None
+                            row.duration = t.duration_seconds
+                            row.added_at = added_at
+                            row.position = idx
+                        else:
+                            db.add(
+                                UserServiceFavorite(
+                                    user_id=user_id,
+                                    service=Service.SPOTIFY,
+                                    service_id=t.service_id,
+                                    title=t.title,
+                                    artist=t.artist_display,
+                                    cover=str(t.artwork_url) if t.artwork_url else None,
+                                    duration=t.duration_seconds,
+                                    added_at=added_at,
+                                    position=idx,
+                                    unliked=False,
+                                )
+                            )
+
+                if sync_row is None:
+                    db.add(
+                        UserServiceFavoriteSync(
+                            user_id=user_id,
+                            service=Service.SPOTIFY,
+                            latest_added_at=new_latest,
+                            remote_total=new_total,
+                            synced_at=now_dt,
+                        )
+                    )
+                else:
+                    sync_row.latest_added_at = new_latest
+                    sync_row.remote_total = new_total
+                    sync_row.synced_at = now_dt
+                await db.commit()
+
+    fav_rows = list(
+        (
+            await db.exec(
+                select(UserServiceFavorite)
+                .where(
+                    UserServiceFavorite.user_id == user_id,
+                    UserServiceFavorite.service == Service.SPOTIFY,
+                    UserServiceFavorite.unliked == False,
+                )
+                .order_by(UserServiceFavorite.position)  # type: ignore[arg-type]
+            )
+        ).all()
+    )
+    return await build_tracks_from_records(db, user_id, fav_rows, force_liked=True)
+
+
 @router.get("/me/liked", response_model=list[TrackRead])
 async def get_my_liked(
     current_user: Annotated[User, Depends(get_current_user)],
@@ -330,25 +467,52 @@ async def get_my_liked(
     res_acc = await db.exec(stmt_acc)
     accounts = [decrypt_service_account(acc) for acc in res_acc.all()]
 
-    cache_key = (current_user.id, tuple((a.service.value, a.account_id) for a in accounts))
-    now = time.monotonic()
-    cached = _LIKED_FAVORITES_CACHE.get(cache_key)
-    needed = limit + offset
-    if offset > 0 and cached and (now - cached[0]) < 30.0 and (cached[1] >= needed or len(cached[2]) < cached[1]):
-        service_tracks = cached[2]
-    else:
-        fetch_limit = max(needed, 500) if offset == 0 else needed
-        service_tracks, _ = await aggregator.get_all_user_favorites(accounts, limit=fetch_limit)
-        if len(_LIKED_FAVORITES_CACHE) > 200:
-            _LIKED_FAVORITES_CACHE.clear()
-        _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
-    for t in service_tracks:
-        key = f"{t.service.value}:{t.service_id}"
-        if key not in seen_keys:
-            seen_keys.add(key)
-            t_dict = t.to_frontend_dict()
-            t_dict["liked"] = True
-            merged_tracks.append(TrackRead(**t_dict))
+    spotify_acc = next((a for a in accounts if a.service == Service.SPOTIFY), None)
+    if spotify_acc is not None:
+        spotify_tracks = await _sync_spotify_favorites(db, current_user.id, spotify_acc)
+        for tr in spotify_tracks:
+            if tr.track_key not in seen_keys:
+                seen_keys.add(tr.track_key)
+                merged_tracks.append(tr)
+
+    non_spotify_accounts = [a for a in accounts if a.service != Service.SPOTIFY]
+    if non_spotify_accounts:
+        unliked_rows = (
+            await db.exec(
+                select(UserServiceFavorite.service, UserServiceFavorite.service_id).where(
+                    UserServiceFavorite.user_id == current_user.id,
+                    UserServiceFavorite.unliked == True,
+                )
+            )
+        ).all()
+        unliked_keys = {(str(s), sid) for s, sid in unliked_rows}
+
+        cache_key = (
+            current_user.id,
+            current_user.email,
+            tuple((a.service.value, a.account_id, a.token) for a in non_spotify_accounts),
+        )
+        now = time.monotonic()
+        cached = _LIKED_FAVORITES_CACHE.get(cache_key)
+        needed = limit + offset
+        if cached and (now - cached[0]) < _LIBRARY_CACHE_TTL and (cached[1] >= needed or len(cached[2]) < cached[1]):
+            service_tracks = cached[2]
+        else:
+            fetch_limit = max(needed, 500) if offset == 0 else needed
+            service_tracks, _ = await aggregator.get_all_user_favorites(non_spotify_accounts, limit=fetch_limit)
+            if len(_LIKED_FAVORITES_CACHE) > 200:
+                _LIKED_FAVORITES_CACHE.clear()
+            _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
+
+        for t in service_tracks:
+            if (t.service.value, t.service_id) in unliked_keys:
+                continue
+            key = f"{t.service.value}:{t.service_id}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                t_dict = t.to_frontend_dict()
+                t_dict["liked"] = True
+                merged_tracks.append(TrackRead(**t_dict))
 
     return merged_tracks[offset : offset + limit]
 
@@ -410,7 +574,20 @@ async def like_track(
         cover = existing.cover
         duration = existing.duration
 
-    synced = await _sync_track_like(db, current_user, service, service_id, liked=True, adapter=user_adapter)
+    svc_fav = (
+        await db.exec(
+            select(UserServiceFavorite).where(
+                UserServiceFavorite.user_id == current_user.id,
+                UserServiceFavorite.service == service,
+                UserServiceFavorite.service_id == service_id,
+            )
+        )
+    ).first()
+    if svc_fav and svc_fav.unliked:
+        svc_fav.unliked = False
+        await db.commit()
+
+    synced = await _sync_track_like(user_adapter, service, service_id, liked=True)
 
     if t_dto is None and isinstance(user_adapter, LocalFilesAdapter):
         t_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
@@ -466,10 +643,39 @@ async def unlike_track(
 
     if existing:
         await db.delete(existing)
-        await db.commit()
+
+    svc_fav = (
+        await db.exec(
+            select(UserServiceFavorite).where(
+                UserServiceFavorite.user_id == current_user.id,
+                UserServiceFavorite.service == service,
+                UserServiceFavorite.service_id == service_id,
+            )
+        )
+    ).first()
+    if svc_fav:
+        svc_fav.unliked = True
+        title = title if existing else svc_fav.title
+        artist = artist if existing else svc_fav.artist
+        cover = cover if existing else svc_fav.cover
+        duration = duration if existing else svc_fav.duration
+    elif service != Service.LOCAL:
+        db.add(
+            UserServiceFavorite(
+                user_id=current_user.id,
+                service=service,
+                service_id=service_id,
+                title=title,
+                artist=artist,
+                cover=cover,
+                duration=duration,
+                unliked=True,
+            )
+        )
+    await db.commit()
 
     user_adapter = await get_user_adapter(db, current_user, service)
-    synced = await _sync_track_like(db, current_user, service, service_id, liked=False, adapter=user_adapter)
+    synced = await _sync_track_like(user_adapter, service, service_id, liked=False)
 
     source_code = get_source_code(service)
     numeric_id = stable_numeric_id(f"{service}:{service_id}")

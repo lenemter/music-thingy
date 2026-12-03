@@ -533,12 +533,8 @@ def test_like_track_service_sync(client: TestClient):
             headers=headers,
         )
 
-    # PUT like with mock sync
-    with (
-        patch("app.api.music.settings.SYNC_SERVICE_LIKES", True),
-        patch("app.api.music.aggregator.set_track_like", new_callable=AsyncMock) as mock_sync,
-    ):
-        mock_sync.return_value = True
+    # PUT like should be stored locally only (no external service sync)
+    with patch("app.api.music.aggregator.set_track_like", new_callable=AsyncMock) as mock_sync:
         resp = client.put(
             "/api/music/tracks/yandex/77777/like",
             json={"title": "Synced Song", "artist": "Synced Artist"},
@@ -546,22 +542,16 @@ def test_like_track_service_sync(client: TestClient):
         )
         assert resp.status_code == 200
         assert resp.json()["liked"] is True
-        assert resp.json()["synced"] is True
-        mock_sync.assert_called_once()
-        assert mock_sync.call_args[1]["liked"] is True
+        assert resp.json()["synced"] is False
+        mock_sync.assert_not_called()
 
-    # DELETE like with mock sync
-    with (
-        patch("app.api.music.settings.SYNC_SERVICE_LIKES", True),
-        patch("app.api.music.aggregator.set_track_like", new_callable=AsyncMock) as mock_sync,
-    ):
-        mock_sync.return_value = True
+    # DELETE like should also stay local only
+    with patch("app.api.music.aggregator.set_track_like", new_callable=AsyncMock) as mock_sync:
         del_resp = client.delete("/api/music/tracks/yandex/77777/like", headers=headers)
         assert del_resp.status_code == 200
         assert del_resp.json()["liked"] is False
-        assert del_resp.json()["synced"] is True
-        mock_sync.assert_called_once()
-        assert mock_sync.call_args[1]["liked"] is False
+        assert del_resp.json()["synced"] is False
+        mock_sync.assert_not_called()
 
 
 def test_me_playlists_and_favorites_parallel_with_timeout_and_errors(client: TestClient):

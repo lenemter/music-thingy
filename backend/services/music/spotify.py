@@ -25,6 +25,29 @@ log = logging.getLogger(__name__)
 
 _API_BASE = "https://api.spotify.com/v1"
 _TOKEN_URL = "https://accounts.spotify.com/api/token"
+_ALBUM_CACHE_TTL = 600.0
+_ALBUM_CACHE: dict[str, tuple[float, AlbumDTO]] = {}
+_PLAYLIST_SNAPSHOT_CACHE: dict[str, tuple[str, PlaylistDTO]] = {}
+
+
+def _parse_retry_after(resp: httpx.Response) -> int | None:
+    raw = resp.headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return max(1, int(float(raw)))
+    except ValueError:
+        return None
+
+
+def _format_wait(seconds: int) -> str:
+    if seconds < 60:
+        return f"через {seconds} с"
+    minutes, _ = divmod(seconds, 60)
+    if minutes < 60:
+        return f"через {minutes} мин"
+    hours, rem_min = divmod(minutes, 60)
+    return f"через {hours} ч {rem_min} мин" if rem_min else f"через {hours} ч"
 
 
 def _first_image(images: list[dict[str, Any]] | None) -> str | None:
@@ -280,7 +303,16 @@ class SpotifyAdapter(BaseMusicAdapter):
                     )
                 raise AdapterError(ErrorKind.AUTH_FAILED, "Недостаточно прав в Spotify", 403)
             if resp.status_code == 429:
-                raise AdapterError(ErrorKind.RATE_LIMIT, "Превышен лимит запросов к Spotify", 429)
+                retry_after = _parse_retry_after(resp)
+                if attempt == 0 and retry_after is not None and retry_after <= 5:
+                    time.sleep(retry_after)
+                    continue
+                suffix = f" (повторите {_format_wait(retry_after)})" if retry_after else ""
+                raise AdapterError(
+                    ErrorKind.RATE_LIMIT,
+                    f"Превышен лимит запросов к Spotify{suffix}",
+                    429,
+                )
             if resp.status_code >= 400:
                 detail = ""
                 try:
@@ -427,6 +459,10 @@ class SpotifyAdapter(BaseMusicAdapter):
         return raw_items
 
     def get_album(self, service_id: str) -> AlbumDTO | None:
+        now = time.monotonic()
+        cached = _ALBUM_CACHE.get(service_id)
+        if cached and (now - cached[0]) < _ALBUM_CACHE_TTL:
+            return cached[1]
         data = self._request("GET", f"/albums/{service_id}", allow_404=True)
         if not data:
             return None
@@ -436,7 +472,12 @@ class SpotifyAdapter(BaseMusicAdapter):
             page_limit=50,
         )
         tracks = tuple(dt for item in raw_items if (dt := _to_track(item, album_override=data)))
-        return _to_album(data, tracks=tracks or None)
+        album = _to_album(data, tracks=tracks or None)
+        if album:
+            if len(_ALBUM_CACHE) > 200:
+                _ALBUM_CACHE.clear()
+            _ALBUM_CACHE[service_id] = (now, album)
+        return album
 
     def get_playlist(self, service_id: str) -> PlaylistDTO | None:
         if service_id == "me:liked":
@@ -468,6 +509,11 @@ class SpotifyAdapter(BaseMusicAdapter):
         if not data:
             return None
 
+        snapshot_id = str(data.get("snapshot_id") or "")
+        cached_pl = _PLAYLIST_SNAPSHOT_CACHE.get(service_id)
+        if snapshot_id and cached_pl and cached_pl[0] == snapshot_id:
+            return cached_pl[1]
+
         raw_items = self._paginate_tracks(
             data.get("tracks") or {},
             f"/playlists/{service_id}/tracks",
@@ -479,7 +525,12 @@ class SpotifyAdapter(BaseMusicAdapter):
             for entry in raw_items
             if isinstance(entry, dict) and (dt := _to_track(entry.get("track")))
         )
-        return _to_playlist(data, tracks=tracks)
+        playlist = _to_playlist(data, tracks=tracks)
+        if playlist and snapshot_id:
+            if len(_PLAYLIST_SNAPSHOT_CACHE) > 200:
+                _PLAYLIST_SNAPSHOT_CACHE.clear()
+            _PLAYLIST_SNAPSHOT_CACHE[service_id] = (snapshot_id, playlist)
+        return playlist
 
     def get_user_playlists(self, account_id: str | None = None, limit: int = 50) -> list[PlaylistDTO]:
         result: list[PlaylistDTO] = []
@@ -497,29 +548,90 @@ class SpotifyAdapter(BaseMusicAdapter):
 
         # Also include saved albums from user's Spotify library
         alb_offset = 0
-        while len(result) < limit:
-            page_limit = min(50, limit - len(result))
-            data = self._request("GET", "/me/albums", params={"offset": alb_offset, "limit": page_limit}) or {}
-            items = data.get("items") or []
-            for entry in items:
-                alb_raw = entry.get("album") if isinstance(entry, dict) else None
-                if alb_dto := _to_album(alb_raw):
-                    result.append(
-                        PlaylistDTO(
-                            service=Service.SPOTIFY,
-                            service_id=f"album:{alb_dto.service_id}",
-                            title=alb_dto.title,
-                            owner_name=alb_dto.artist,
-                            tracks_count=alb_dto.tracks_count,
-                            artwork_url=alb_dto.artwork_url,
-                            external_url=alb_dto.external_url,
+        try:
+            while len(result) < limit:
+                page_limit = min(50, limit - len(result))
+                data = self._request("GET", "/me/albums", params={"offset": alb_offset, "limit": page_limit}) or {}
+                items = data.get("items") or []
+                for entry in items:
+                    alb_raw = entry.get("album") if isinstance(entry, dict) else None
+                    if alb_dto := _to_album(alb_raw):
+                        result.append(
+                            PlaylistDTO(
+                                service=Service.SPOTIFY,
+                                service_id=f"album:{alb_dto.service_id}",
+                                title=alb_dto.title,
+                                owner_name=alb_dto.artist,
+                                tracks_count=alb_dto.tracks_count,
+                                artwork_url=alb_dto.artwork_url,
+                                external_url=alb_dto.external_url,
+                            )
                         )
-                    )
-            if not data.get("next") or len(items) < page_limit:
-                break
-            alb_offset += len(items)
+                if not data.get("next") or len(items) < page_limit:
+                    break
+                alb_offset += len(items)
+        except AdapterError as exc:
+            if exc.kind != ErrorKind.RATE_LIMIT or not result:
+                raise
+            log.warning("Spotify /me/albums hit rate limit; returning %d playlists already loaded", len(result))
 
         return result[:limit]
+
+    def sync_user_favorites(
+        self,
+        known_latest_added_at: str | None = None,
+        known_total: int | None = None,
+        max_items: int = 500,
+    ) -> tuple[list[tuple[TrackDTO, str | None]], str | None, int | None, bool]:
+        """Incrementally sync Spotify saved tracks using `added_at` and `total`.
+
+        Returns `(items_with_added_at, new_latest_added_at, remote_total, is_full_sync)`.
+        """
+        data = self._request("GET", "/me/tracks", params={"offset": 0, "limit": 50}) or {}
+        items = data.get("items") or []
+        remote_total = data.get("total") if isinstance(data.get("total"), int) else None
+        first_added_at = (
+            str(items[0]["added_at"])
+            if items and isinstance(items[0], dict) and items[0].get("added_at")
+            else None
+        )
+
+        # Fast-path: nothing added and nothing removed
+        if (
+            known_latest_added_at
+            and first_added_at == known_latest_added_at
+            and remote_total is not None
+            and remote_total == known_total
+        ):
+            return ([], known_latest_added_at, remote_total, False)
+
+        is_incremental = bool(
+            known_latest_added_at
+            and (known_total is None or remote_total is None or remote_total >= known_total)
+        )
+
+        collected: list[tuple[TrackDTO, str | None]] = []
+        offset = 0
+        page_data = data
+        while len(collected) < max_items:
+            page_items = page_data.get("items") or []
+            reached_known = False
+            for entry in page_items:
+                if not isinstance(entry, dict):
+                    continue
+                added_at = str(entry["added_at"]) if entry.get("added_at") else None
+                if is_incremental and known_latest_added_at and added_at and added_at <= known_latest_added_at:
+                    reached_known = True
+                    break
+                if dt := _to_track(entry.get("track"), liked=True):
+                    collected.append((dt, added_at))
+
+            if reached_known or not page_data.get("next") or len(page_items) < 50 or len(collected) >= max_items:
+                break
+            offset += len(page_items)
+            page_data = self._request("GET", "/me/tracks", params={"offset": offset, "limit": 50}) or {}
+
+        return (collected[:max_items], first_added_at, remote_total, not is_incremental)
 
     def get_user_favorites(self, account_id: str | None = None, limit: int = 50) -> list[TrackDTO]:
         result: list[TrackDTO] = []
