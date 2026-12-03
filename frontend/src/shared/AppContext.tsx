@@ -1,13 +1,16 @@
 import { createContext, useContext } from "react";
 import type { Service, Track, User, UserFile } from "./types.ts";
+import type { ServiceId } from "./music/types.ts";
 
 export type AppContextValue = {
     user: User
     services: Service[]
+    searchServices: ServiceId[]
     files: UserFile[]
     currentTrack: Track
     currentTrackId: string | null
     onServicesChange: (services: Service[]) => void
+    onToggleSearchService: (id: ServiceId) => void
     onFilesChange: (files: UserFile[]) => void
     onFileDeleted: (file: UserFile) => void
     onLogout: () => void

@@ -10,6 +10,7 @@ import { addToHistory, getHistory } from "./shared/history.ts";
 import { loadSession, saveSession } from "./shared/player/session.ts";
 import { createWaveStream } from "./shared/waveStream.ts";
 import type { Service, Track, User, UserFile } from "./shared/types.ts";
+import type { ServiceId } from "./shared/music/types.ts";
 import { fetchMe, fetchServices, loadUser, logout, refreshTokens } from "./shared/api.ts";
 import { defaultServices } from "./shared/music/services.ts";
 import { usePlayer } from "./shared/player/usePlayer.ts";
@@ -58,6 +59,7 @@ function App() {
         }
     }, [playingTrack]);
     const [services, setServices] = useState<Service[]>(defaultServices);
+    const [disabledSearchServices, setDisabledSearchServices] = useState<ServiceId[]>([]);
     const isMobile = useIsMobile();
     const [files, setFiles] = useState<UserFile[]>([]);
     const [servicesReady, setServicesReady] = useState(false);
@@ -257,6 +259,16 @@ function App() {
         navigate(homeRoute, true);
     }
 
+    const searchServices = services
+        .filter((service) => service.linked && service.online && !disabledSearchServices.includes(service.id))
+        .map((service) => service.id);
+
+    function toggleSearchService(id: ServiceId) {
+        setDisabledSearchServices((prev) =>
+            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+        );
+    }
+
     if (user === null) {
         return <AuthPage onLogin={handleLogin}/>
     }
@@ -266,10 +278,12 @@ function App() {
           value={{
               user,
               services,
+              searchServices,
               files,
               currentTrack,
               currentTrackId: player.currentTrack ? currentTrack.id : null,
               onServicesChange: setServices,
+              onToggleSearchService: toggleSearchService,
               onFilesChange: setFiles,
               onFileDeleted: handleFileDeleted,
               onLogout: handleLogout,
