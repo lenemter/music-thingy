@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import TrackRow from "../entities/TrackRow.tsx";
 import { TrackListSkeleton } from "../entities/Skeleton.tsx";
 import { searchMusic } from "../shared/api.ts";
 import { trackFromFile, trackFromRead } from "../shared/music/convert.ts";
 import { getServiceName } from "../shared/music/services.ts";
-import { useVirtualWindow } from "../shared/useVirtualWindow.ts";
 import type { ServiceError, ServiceId } from "../shared/music/types.ts";
 import type { Service, Track, UserFile } from "../shared/types.ts";
 
@@ -33,8 +32,6 @@ function SearchResults({ query, currentTrack, services, searchServices, files, o
     const [isLoadingMore, setIsLoadingMore] = useState(false);
     const [offset, setOffset] = useState(0);
     const [hasMore, setHasMore] = useState(false);
-    const loadMoreRef = useRef<HTMLDivElement>(null);
-    const { listRef, start, end, paddingTop, paddingBottom } = useVirtualWindow(tracks.length);
 
     useEffect(() => {
         if (noSearchServiceSelected) {
@@ -83,8 +80,8 @@ function SearchResults({ query, currentTrack, services, searchServices, files, o
         };
     }, [query, files, hasConnected, noSearchServiceSelected, searchServices]);
 
-    const handleLoadMore = useCallback(async () => {
-        if (isLoading || isLoadingMore || !hasMore || noSearchServiceSelected) {
+    const handleLoadMore = async () => {
+        if (isLoadingMore || !hasMore || noSearchServiceSelected) {
             return;
         }
         const nextOffset = offset + PAGE_SIZE;
@@ -111,24 +108,7 @@ function SearchResults({ query, currentTrack, services, searchServices, files, o
         } finally {
             setIsLoadingMore(false);
         }
-    }, [hasConnected, hasMore, isLoading, isLoadingMore, noSearchServiceSelected, offset, query, searchServices]);
-
-    useEffect(() => {
-        const el = loadMoreRef.current;
-        if (!el || isLoading || isLoadingMore || !hasMore || noSearchServiceSelected) {
-            return;
-        }
-        const observer = new IntersectionObserver(
-            (entries) => {
-                if (entries.some((entry) => entry.isIntersecting)) {
-                    void handleLoadMore();
-                }
-            },
-            { rootMargin: "300px 0px" },
-        );
-        observer.observe(el);
-        return () => observer.disconnect();
-    }, [handleLoadMore, hasMore, isLoading, isLoadingMore, noSearchServiceSelected]);
+    };
 
     return (
         <section className="section search-results">
@@ -164,16 +144,12 @@ function SearchResults({ query, currentTrack, services, searchServices, files, o
             )}
 
             {!isLoading && tracks.length > 0 && (
-                <ol
-                    className="track-list"
-                    ref={listRef}
-                    style={paddingTop || paddingBottom ? { paddingTop, paddingBottom } : undefined}
-                >
-                    {tracks.slice(start, end).map((track, index) => (
+                <ol className="track-list">
+                    {tracks.map((track, index) => (
                         <TrackRow
                             key={track.id}
                             track={track}
-                            number={start + index + 1}
+                            number={index + 1}
                             isPlaying={track.id === currentTrack.id}
                             services={services}
                             onPlay={(track) => onPlay(track, tracks)}
@@ -183,8 +159,15 @@ function SearchResults({ query, currentTrack, services, searchServices, files, o
             )}
 
             {!isLoading && hasMore && (
-                <div ref={loadMoreRef} style={{ padding: "12px 0", textAlign: "center" }}>
-                    {isLoadingMore && <p className="search-note">Загружаем ещё…</p>}
+                <div style={{ display: "flex", justifyContent: "center", marginTop: "16px" }}>
+                    <button
+                        type="button"
+                        className="button outline-light"
+                        onClick={handleLoadMore}
+                        disabled={isLoadingMore}
+                    >
+                        {isLoadingMore ? "Загружаем…" : "Показать ещё"}
+                    </button>
                 </div>
             )}
 
