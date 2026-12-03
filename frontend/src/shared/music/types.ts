@@ -84,6 +84,7 @@ export type MusicSearchResponse = {
     artists: ArtistRead[]
     playlists: PlaylistSearchResult[]
     errors: ServiceError[]
+    has_more?: boolean
 }
 
 export type MyPlaylistsResponse = {

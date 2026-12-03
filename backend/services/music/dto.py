@@ -249,3 +249,4 @@ class SearchResultDTO(BaseModel):
     albums: tuple[AlbumDTO, ...] = ()
     playlists: tuple[PlaylistDTO, ...] = ()
     errors: tuple[ServiceErrorDTO, ...] = ()
+    has_more: bool = False

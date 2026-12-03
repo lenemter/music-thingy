@@ -31,6 +31,7 @@ class BaseMusicAdapter(ABC):
         query: str,
         types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
         limit: int = 10,
+        offset: int = 0,
     ) -> SearchResultDTO: ...
 
     @abstractmethod

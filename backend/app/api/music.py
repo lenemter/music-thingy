@@ -140,6 +140,12 @@ async def search_music(
         le=settings.MAX_SEARCH_LIMIT,
         description="Results limit per service",
     ),
+    offset: int = Query(
+        0,
+        ge=0,
+        le=1000,
+        description="Pagination offset per service",
+    ),
     current_user: Annotated[User | None, Depends(get_optional_current_user)] = None,
 ) -> MusicSearchResponse:
     """Search for tracks, albums, artists, and playlists across enabled music services."""
@@ -179,6 +185,7 @@ async def search_music(
         types=types,
         limit_per_service=limit,
         user_adapters=user_adapters or None,
+        offset=offset,
     )
 
     liked_keys = await get_user_liked_keys(db, current_user.id if current_user else None)
@@ -220,6 +227,7 @@ async def search_music(
         artists=artists_out,
         playlists=playlists_out,
         errors=errors_out,
+        has_more=agg_result.has_more,
     )
 
 

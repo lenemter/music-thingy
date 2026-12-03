@@ -307,44 +307,87 @@ class SpotifyAdapter(BaseMusicAdapter):
         query: str,
         types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
         limit: int = 10,
+        offset: int = 0,
     ) -> SearchResultDTO:
         spotify_types = ",".join(t.value for t in types) or "track"
-        data = self._request(
-            "GET",
-            "/search",
-            params={"q": query, "type": spotify_types, "limit": min(max(limit, 1), 10)},
-        ) or {}
+        target_limit = max(limit, 1)
+        cur_offset = max(offset, 0)
 
-        tracks = tuple(
-            dt
-            for item in (data.get("tracks") or {}).get("items") or []
-            if (dt := _to_track(item))
-        ) if SearchType.TRACK in types else ()
+        tracks_list: list[TrackDTO] = []
+        artists_list: list[ArtistDTO] = []
+        albums_list: list[AlbumDTO] = []
+        playlists_list: list[PlaylistDTO] = []
+        has_more = False
 
-        artists = tuple(
-            da
-            for item in (data.get("artists") or {}).get("items") or []
-            if (da := _to_artist(item))
-        ) if SearchType.ARTIST in types else ()
+        # Spotify caps GET /search `limit` at 10; fetch in chunks of 10 when limit > 10.
+        while True:
+            page_limit = min(10, target_limit)
+            data = self._request(
+                "GET",
+                "/search",
+                params={"q": query, "type": spotify_types, "limit": page_limit, "offset": cur_offset},
+            ) or {}
 
-        albums = tuple(
-            dalb
-            for item in (data.get("albums") or {}).get("items") or []
-            if (dalb := _to_album(item))
-        ) if SearchType.ALBUM in types else ()
+            page_tracks = [
+                dt
+                for item in (data.get("tracks") or {}).get("items") or []
+                if (dt := _to_track(item))
+            ] if SearchType.TRACK in types else []
 
-        playlists = tuple(
-            dp
-            for item in (data.get("playlists") or {}).get("items") or []
-            if (dp := _to_playlist(item))
-        ) if SearchType.PLAYLIST in types else ()
+            page_artists = [
+                da
+                for item in (data.get("artists") or {}).get("items") or []
+                if (da := _to_artist(item))
+            ] if SearchType.ARTIST in types else []
+
+            page_albums = [
+                dalb
+                for item in (data.get("albums") or {}).get("items") or []
+                if (dalb := _to_album(item))
+            ] if SearchType.ALBUM in types else []
+
+            page_playlists = [
+                dp
+                for item in (data.get("playlists") or {}).get("items") or []
+                if (dp := _to_playlist(item))
+            ] if SearchType.PLAYLIST in types else []
+
+            tracks_list.extend(page_tracks)
+            artists_list.extend(page_artists)
+            albums_list.extend(page_albums)
+            playlists_list.extend(page_playlists)
+
+            type_keys = [
+                k
+                for st, k in (
+                    (SearchType.TRACK, "tracks"),
+                    (SearchType.ARTIST, "artists"),
+                    (SearchType.ALBUM, "albums"),
+                    (SearchType.PLAYLIST, "playlists"),
+                )
+                if st in types
+            ]
+            has_next = any(bool((data.get(k) or {}).get("next")) for k in type_keys)
+            got_any = bool(page_tracks or page_artists or page_albums or page_playlists)
+
+            collected_max = max(
+                len(tracks_list) if SearchType.TRACK in types else 0,
+                len(artists_list) if SearchType.ARTIST in types else 0,
+                len(albums_list) if SearchType.ALBUM in types else 0,
+                len(playlists_list) if SearchType.PLAYLIST in types else 0,
+            )
+            if not has_next or not got_any or collected_max >= target_limit:
+                has_more = has_next
+                break
+            cur_offset += page_limit
 
         return SearchResultDTO(
             query=query,
-            tracks=tracks,
-            artists=artists,
-            albums=albums,
-            playlists=playlists,
+            tracks=tuple(tracks_list[:target_limit]),
+            artists=tuple(artists_list[:target_limit]),
+            albums=tuple(albums_list[:target_limit]),
+            playlists=tuple(playlists_list[:target_limit]),
+            has_more=has_more,
         )
 
     def get_track(self, service_id: str) -> TrackDTO | None:

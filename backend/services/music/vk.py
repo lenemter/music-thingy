@@ -193,31 +193,39 @@ class VkMusicAdapter(BaseMusicAdapter):
                 self._last_call = time.monotonic()
 
     def search(self, query: str, types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
-               limit: int = 10) -> SearchResultDTO:
+               limit: int = 10, offset: int = 0) -> SearchResultDTO:
         query = query.strip()
         if not query or limit <= 0:
             return SearchResultDTO(query=query)
 
         count = min(limit, _PAGE_SIZE)
+        cur_offset = max(offset, 0)
         tracks: tuple[TrackDTO, ...] = ()
         playlists: tuple[PlaylistDTO, ...] = ()
         errors: tuple[ServiceErrorDTO, ...] = ()
+        has_more = False
 
         if SearchType.TRACK in types:
             with self._throttled(), _translate_errors():
-                songs = self._vk.search_songs_by_text(query, count=count)
-            tracks = tuple(dt for s in songs or [] if (dt := _to_track(s)))[:limit]
+                songs = self._vk.search_songs_by_text(query, count=count, offset=cur_offset)
+            raw_songs = songs or []
+            tracks = tuple(dt for s in raw_songs if (dt := _to_track(s)))[:limit]
+            if len(raw_songs) >= count:
+                has_more = True
 
         if SearchType.PLAYLIST in types:
             with self._throttled(), _translate_errors():
-                found = self._vk.search_playlists_by_text(query, count=count)
-            playlists = tuple(dp for p in found or [] if (dp := _to_playlist(p)))[:limit]
+                found = self._vk.search_playlists_by_text(query, count=count, offset=cur_offset)
+            raw_playlists = found or []
+            playlists = tuple(dp for p in raw_playlists if (dp := _to_playlist(p)))[:limit]
+            if len(raw_playlists) >= count:
+                has_more = True
 
         if SearchType.ARTIST in types:
             errors += (ServiceErrorDTO(service=Service.VK, kind=ErrorKind.NOT_SUPPORTED,
                                        message="Поиск артистов в VK не поддерживается"),)
 
-        return SearchResultDTO(query=query, tracks=tracks, playlists=playlists, errors=errors)
+        return SearchResultDTO(query=query, tracks=tracks, playlists=playlists, errors=errors, has_more=has_more)
 
     def _fetch_song(self, service_id: str) -> Any | None:
         sid = service_id.strip()

@@ -17,11 +17,16 @@ type SearchResultsProps = {
     onOpenSources: () => void
 }
 
+const PAGE_SIZE = 20;
+
 function SearchResults({ query, currentTrack, services, files, onPlay, onClose, onOpenSources }: SearchResultsProps) {
     const [tracks, setTracks] = useState<Track[]>([]);
     const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [error, setError] = useState("");
     const [isLoading, setIsLoading] = useState(true);
+    const [isLoadingMore, setIsLoadingMore] = useState(false);
+    const [offset, setOffset] = useState(0);
+    const [hasMore, setHasMore] = useState(false);
 
     const hasLinked = services.some((service) => service.linked);
     const hasConnected = services.some((service) => service.online);
@@ -29,7 +34,7 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
     useEffect(() => {
         let isActual = true;
 
-        searchMusic({ query, types: ["track"], limit: 20 })
+        searchMusic({ query, types: ["track"], limit: PAGE_SIZE, offset: 0 })
             .then((result) => {
                 if (!isActual) {
                     return;
@@ -38,8 +43,11 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
                 const ownTracks = files
                     .filter((file) => file.name.toLowerCase().includes(text) || file.artist.toLowerCase().includes(text))
                     .map(trackFromFile);
+                setError("");
+                setOffset(0);
                 setTracks([...ownTracks, ...result.tracks.map(trackFromRead)]);
                 setServiceErrors(result.errors);
+                setHasMore(Boolean(result.has_more));
             })
             .catch((err) => {
                 if (!isActual) {
@@ -47,6 +55,7 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
                 }
                 setTracks([]);
                 setServiceErrors([]);
+                setHasMore(false);
                 setError(err instanceof Error ? err.message : "Не удалось выполнить поиск");
             })
             .finally(() => {
@@ -59,6 +68,30 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
             isActual = false;
         };
     }, [query, files]);
+
+    const handleLoadMore = async () => {
+        if (isLoadingMore || !hasMore) {
+            return;
+        }
+        const nextOffset = offset + PAGE_SIZE;
+        setIsLoadingMore(true);
+        try {
+            const result = await searchMusic({ query, types: ["track"], limit: PAGE_SIZE, offset: nextOffset });
+            const nextTracks = result.tracks.map(trackFromRead);
+            setTracks((prev) => {
+                const seen = new Set(prev.map((t) => t.id));
+                const fresh = nextTracks.filter((t) => !seen.has(t.id));
+                return [...prev, ...fresh];
+            });
+            setServiceErrors(result.errors);
+            setOffset(nextOffset);
+            setHasMore(Boolean(result.has_more));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Не удалось загрузить ещё");
+        } finally {
+            setIsLoadingMore(false);
+        }
+    };
 
     return (
         <section className="section search-results">
@@ -102,6 +135,19 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
                         />
                     ))}
                 </ol>
+            )}
+
+            {!isLoading && hasMore && (
+                <div style={{ display: "flex", justifyContent: "center", marginTop: "16px" }}>
+                    <button
+                        type="button"
+                        className="button outline-light"
+                        onClick={handleLoadMore}
+                        disabled={isLoadingMore}
+                    >
+                        {isLoadingMore ? "Загружаем…" : "Показать ещё"}
+                    </button>
+                </div>
             )}
 
             {!isLoading && serviceErrors.map((item) => (

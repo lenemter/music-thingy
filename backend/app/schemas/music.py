@@ -100,6 +100,7 @@ class MusicSearchResponse(BaseModel):
     artists: list[ArtistRead] = []
     playlists: list[PlaylistRead] = []
     errors: list[ServiceErrorRead] = []
+    has_more: bool = False
 
 
 class MyPlaylistsResponse(BaseModel):

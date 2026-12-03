@@ -287,6 +287,7 @@ class MusicAggregator:
         types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
         limit_per_service: int = 10,
         user_adapters: dict[Service, BaseMusicAdapter] | None = None,
+        offset: int = 0,
     ) -> SearchResultDTO:
         # If no specific services requested, try all supported services
         if not services:
@@ -306,7 +307,7 @@ class MusicAggregator:
 
         async def _query_service(srv: Service) -> SearchResultDTO:
             adapter = (user_adapters and user_adapters.get(srv)) or self._adapters[srv]
-            return await asyncio.to_thread(adapter.search, query, types, limit_per_service)
+            return await asyncio.to_thread(adapter.search, query, types, limit_per_service, offset)
 
         results = await self._gather_with_timeout(
             target_services,
@@ -351,6 +352,7 @@ class MusicAggregator:
             albums=tuple(all_albums),
             playlists=tuple(all_playlists),
             errors=tuple(all_errors),
+            has_more=any(r.has_more for r in results),
         )
 
     def _aggregate_tracks(self, tracks: list[TrackDTO]) -> list[TrackDTO]:

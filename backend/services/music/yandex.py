@@ -211,25 +211,53 @@ class YandexMusicAdapter(BaseMusicAdapter):
         query: str,
         types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
         limit: int = 10,
+        offset: int = 0,
     ) -> SearchResultDTO:
         type_ = next(iter(types)).value if len(types) == 1 else "all"
+        cur_offset = max(offset, 0)
+        page_size = 20
+        start_page = cur_offset // page_size
+        in_page = cur_offset % page_size
+
         with _translate_errors():
-            res = self._client.search(query, type_=type_)
+            res = self._client.search(query, type_=type_, page=start_page)
+            res_next = None
+            if res is not None and in_page + limit > page_size:
+                res_next = self._client.search(query, type_=type_, page=start_page + 1)
+
+        def _collect(attr: str, conv) -> tuple[tuple[Any, ...], bool]:
+            sec1 = getattr(res, attr, None) if res is not None else None
+            items1 = _results(sec1)[in_page:]
+            sec2 = getattr(res_next, attr, None) if res_next is not None else None
+            items2 = _results(sec2) if sec2 is not None else []
+            combined = (items1 + items2)[:limit]
+            converted = tuple(d for x in combined if (d := conv(x)))
+            total = getattr(sec1, "total", None)
+            if isinstance(total, int):
+                more = cur_offset + len(combined) < total
+            else:
+                more = len(_results(sec1)) >= page_size
+            return converted, more
 
         tracks: tuple[TrackDTO, ...] = ()
         artists: tuple[ArtistDTO, ...] = ()
         albums: tuple[AlbumDTO, ...] = ()
         playlists: tuple[PlaylistDTO, ...] = ()
+        has_more = False
 
         if res is not None:
             if SearchType.TRACK in types:
-                tracks = tuple(dt for t in _results(getattr(res, "tracks", None))[:limit] if (dt := _to_track(t)))
+                tracks, m = _collect("tracks", _to_track)
+                has_more = has_more or m
             if SearchType.ARTIST in types:
-                artists = tuple(da for a in _results(getattr(res, "artists", None))[:limit] if (da := _to_artist(a)))
+                artists, m = _collect("artists", _to_artist)
+                has_more = has_more or m
             if SearchType.ALBUM in types:
-                albums = tuple(dalb for alb in _results(getattr(res, "albums", None))[:limit] if (dalb := _to_album(alb)))
+                albums, m = _collect("albums", _to_album)
+                has_more = has_more or m
             if SearchType.PLAYLIST in types:
-                playlists = tuple(dp for p in _results(getattr(res, "playlists", None))[:limit] if (dp := _to_playlist(p)))
+                playlists, m = _collect("playlists", _to_playlist)
+                has_more = has_more or m
 
         return SearchResultDTO(
             query=query,
@@ -237,6 +265,7 @@ class YandexMusicAdapter(BaseMusicAdapter):
             artists=artists,
             albums=albums,
             playlists=playlists,
+            has_more=has_more,
         )
 
     def get_track(self, service_id: str) -> TrackDTO | None:
