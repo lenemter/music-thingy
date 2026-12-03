@@ -308,14 +308,16 @@ export type SearchMusicParams = {
     services?: string[]
     types?: string[]
     limit?: number
+    offset?: number
 }
 
-export async function searchMusic({ query, services, types, limit = 10 }: SearchMusicParams): Promise<MusicSearchResponse> {
+export async function searchMusic({ query, services, types, limit = 10, offset = 0 }: SearchMusicParams): Promise<MusicSearchResponse> {
     const params = new URLSearchParams();
     params.set("q", query);
     if (services && services.length > 0) params.set("services", services.join(","));
     if (types && types.length > 0) params.set("types", types.join(","));
     if (limit) params.set("limit", String(limit));
+    if (offset > 0) params.set("offset", String(offset));
 
     return requestJson(`/api/music/search?${params.toString()}`);
 }

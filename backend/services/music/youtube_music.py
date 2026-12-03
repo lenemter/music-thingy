@@ -282,30 +282,36 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
         self._data_api: YouTubeDataApi | None = None
 
     def search(self, query: str, types: frozenset[SearchType] = frozenset({SearchType.TRACK}),
-               limit: int = 10) -> SearchResultDTO:
+               limit: int = 10, offset: int = 0) -> SearchResultDTO:
         query = query.strip()
         if not query or limit <= 0:
             return SearchResultDTO(query=query)
 
+        cur_offset = max(offset, 0)
+        fetch_limit = min(cur_offset + limit, 200)
         tracks: tuple[TrackDTO, ...] = ()
         artists: tuple[ArtistDTO, ...] = ()
         playlists: tuple[PlaylistDTO, ...] = ()
+        has_more = False
 
         for search_type in SearchType:
             if search_type not in types or search_type not in _SEARCH_FILTERS:
                 continue
             with _translate_errors():
                 items = self._yt.search(query, filter=_SEARCH_FILTERS[search_type],
-                                        limit=limit, ignore_spelling=True)
+                                        limit=fetch_limit, ignore_spelling=True)
             items = [i for i in items or [] if isinstance(i, dict)]
+            if len(items) >= cur_offset + limit and fetch_limit < 200:
+                has_more = True
+            page_items = items[cur_offset : cur_offset + limit]
             if search_type is SearchType.TRACK:
-                tracks = tuple(dt for i in items if (dt := _to_track(i)))[:limit]
+                tracks = tuple(dt for i in page_items if (dt := _to_track(i)))[:limit]
             elif search_type is SearchType.ARTIST:
-                artists = tuple(da for i in items if (da := _to_artist(i)))[:limit]
+                artists = tuple(da for i in page_items if (da := _to_artist(i)))[:limit]
             else:
-                playlists = tuple(dp for i in items if (dp := _to_playlist(i)))[:limit]
+                playlists = tuple(dp for i in page_items if (dp := _to_playlist(i)))[:limit]
 
-        return SearchResultDTO(query=query, tracks=tracks, artists=artists, playlists=playlists)
+        return SearchResultDTO(query=query, tracks=tracks, artists=artists, playlists=playlists, has_more=has_more)
 
     def get_track(self, service_id: str) -> TrackDTO | None:
         vid = service_id.partition(":")[0].strip()

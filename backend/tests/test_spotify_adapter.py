@@ -182,6 +182,32 @@ def test_spotify_adapter_search_clamps_limit_to_10():
     assert kwargs["params"]["limit"] == 10
 
 
+def test_spotify_adapter_search_paginates_offset_and_chunks():
+    client = MagicMock(spec=httpx.Client)
+    page1_items = [
+        {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "A"}]}
+        for i in range(10, 20)
+    ]
+    page2_items = [
+        {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "A"}]}
+        for i in range(20, 30)
+    ]
+    client.request.side_effect = [
+        _mock_response(200, {"tracks": {"items": page1_items, "next": "https://api.spotify.com/v1/search?offset=20"}}),
+        _mock_response(200, {"tracks": {"items": page2_items, "next": "https://api.spotify.com/v1/search?offset=30"}}),
+    ]
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    res = adapter.search("Queen", limit=15, offset=10)
+    assert len(res.tracks) == 15
+    assert res.tracks[0].service_id == "t10"
+    assert res.tracks[-1].service_id == "t24"
+    assert res.has_more is True
+    assert client.request.call_count == 2
+    assert client.request.call_args_list[0].kwargs["params"]["offset"] == 10
+    assert client.request.call_args_list[1].kwargs["params"]["offset"] == 20
+
+
 def test_spotify_adapter_paginates_album_tracks():
     client = MagicMock(spec=httpx.Client)
     page1_items = [

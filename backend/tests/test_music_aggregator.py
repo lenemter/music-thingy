@@ -16,7 +16,7 @@ from services.music.dto import (
 class DummyMockAdapter(BaseMusicAdapter):
     service = Service.YANDEX
 
-    def search(self, query: str, types=frozenset({SearchType.TRACK}), limit: int = 10):
+    def search(self, query: str, types=frozenset({SearchType.TRACK}), limit: int = 10, offset: int = 0):
         track = TrackDTO(
             service=Service.YANDEX,
             service_id="101",
