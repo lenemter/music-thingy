@@ -4,13 +4,14 @@ import { TrackListSkeleton } from "../entities/Skeleton.tsx";
 import { searchMusic } from "../shared/api.ts";
 import { trackFromFile, trackFromRead } from "../shared/music/convert.ts";
 import { getServiceName } from "../shared/music/services.ts";
-import type { ServiceError } from "../shared/music/types.ts";
+import type { ServiceError, ServiceId } from "../shared/music/types.ts";
 import type { Service, Track, UserFile } from "../shared/types.ts";
 
 type SearchResultsProps = {
     query: string
     currentTrack: Track
     services: Service[]
+    searchServices: ServiceId[]
     files: UserFile[]
     onPlay: (track: Track, queue: Track[]) => void
     onClose: () => void
@@ -19,22 +20,32 @@ type SearchResultsProps = {
 
 const PAGE_SIZE = 20;
 
-function SearchResults({ query, currentTrack, services, files, onPlay, onClose, onOpenSources }: SearchResultsProps) {
+function SearchResults({ query, currentTrack, services, searchServices, files, onPlay, onClose, onOpenSources }: SearchResultsProps) {
+    const hasLinked = services.some((service) => service.linked);
+    const hasConnected = services.some((service) => service.online);
+    const noSearchServiceSelected = hasConnected && searchServices.length === 0;
+
     const [tracks, setTracks] = useState<Track[]>([]);
     const [serviceErrors, setServiceErrors] = useState<ServiceError[]>([]);
     const [error, setError] = useState("");
-    const [isLoading, setIsLoading] = useState(true);
+    const [isLoading, setIsLoading] = useState(!noSearchServiceSelected);
     const [isLoadingMore, setIsLoadingMore] = useState(false);
     const [offset, setOffset] = useState(0);
     const [hasMore, setHasMore] = useState(false);
 
-    const hasLinked = services.some((service) => service.linked);
-    const hasConnected = services.some((service) => service.online);
-
     useEffect(() => {
+        if (noSearchServiceSelected) {
+            return;
+        }
         let isActual = true;
 
-        searchMusic({ query, types: ["track"], limit: PAGE_SIZE, offset: 0 })
+        searchMusic({
+            query,
+            services: hasConnected ? searchServices : undefined,
+            types: ["track"],
+            limit: PAGE_SIZE,
+            offset: 0,
+        })
             .then((result) => {
                 if (!isActual) {
                     return;
@@ -67,16 +78,22 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
         return () => {
             isActual = false;
         };
-    }, [query, files]);
+    }, [query, files, hasConnected, noSearchServiceSelected, searchServices]);
 
     const handleLoadMore = async () => {
-        if (isLoadingMore || !hasMore) {
+        if (isLoadingMore || !hasMore || noSearchServiceSelected) {
             return;
         }
         const nextOffset = offset + PAGE_SIZE;
         setIsLoadingMore(true);
         try {
-            const result = await searchMusic({ query, types: ["track"], limit: PAGE_SIZE, offset: nextOffset });
+            const result = await searchMusic({
+                query,
+                services: hasConnected ? searchServices : undefined,
+                types: ["track"],
+                limit: PAGE_SIZE,
+                offset: nextOffset,
+            });
             const nextTracks = result.tracks.map(trackFromRead);
             setTracks((prev) => {
                 const seen = new Set(prev.map((t) => t.id));
@@ -118,7 +135,11 @@ function SearchResults({ query, currentTrack, services, files, onPlay, onClose, 
 
             {!isLoading && error && <p className="search-note error">{error}</p>}
 
-            {!isLoading && !error && tracks.length === 0 && (
+            {!isLoading && !error && noSearchServiceSelected && (
+                <p className="search-note">Выберите хотя бы один сервис в строке поиска</p>
+            )}
+
+            {!isLoading && !error && !noSearchServiceSelected && tracks.length === 0 && (
                 <p className="search-note">Ничего не нашлось</p>
             )}
 

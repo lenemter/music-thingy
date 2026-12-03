@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Service, User } from "../shared/types.ts";
-import type { ServiceId } from "../shared/music/types.ts";
-import { setServiceActive } from "../shared/api.ts";
+import { useAppContext } from "../shared/AppContext.tsx";
 import SearchIcon from "../shared/icons/search.svg?react";
 import CloseIcon from "../shared/icons/close.svg?react";
 import LogoutIcon from "../shared/icons/logout.svg?react";
@@ -14,13 +13,12 @@ type HeaderProps = {
     onLogout: () => void
     onSearch: (query: string) => void
     searchQuery?: string
-    onServicesChange: (services: Service[]) => void
+    onServicesChange?: (services: Service[]) => void
 }
 
-function Header({ user, services, onLogout, onSearch, onServicesChange, searchQuery = "" }: HeaderProps) {
+function Header({ user, services, onLogout, onSearch, searchQuery = "" }: HeaderProps) {
     const isMobile = useIsMobile();
-    const [togglingService, setTogglingService] = useState<ServiceId | null>(null);
-    const [unavailable, setUnavailable] = useState<ServiceId[]>([]);
+    const { searchServices, onToggleSearchService } = useAppContext();
     const [query, setQuery] = useState(searchQuery);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const [isClosing, setIsClosing] = useState(false);
@@ -28,31 +26,14 @@ function Header({ user, services, onLogout, onSearch, onServicesChange, searchQu
     const closeTimer = useRef<number | undefined>(undefined);
 
     const letter = user.name[0].toUpperCase();
-    const linkedServices = services.filter((service) => service.linked);
+    const searchableServices = services.filter((service) => service.linked && service.online);
 
-    async function toggleService(service: Service) {
-        setTogglingService(service.id);
-        try {
-            const updated = await setServiceActive(service.id, !service.online);
-            onServicesChange(updated);
-
-            const result = updated.find((item) => item.id === service.id);
-            if (!service.online && result && !result.online) {
-                setUnavailable([...unavailable, service.id]);
-            } else {
-                setUnavailable(unavailable.filter((id) => id !== service.id));
-            }
-        } catch {
-            setUnavailable(unavailable);
-        }
-        setTogglingService(null);
+    function isSearchEnabled(service: Service) {
+        return searchServices.includes(service.id);
     }
 
     function getTagTitle(service: Service) {
-        if (unavailable.includes(service.id)) {
-            return service.name + " не настроен на сервере — привяжите аккаунт в «Источниках»";
-        }
-        return (service.online ? "Выключить " : "Включить ") + service.name;
+        return (isSearchEnabled(service) ? "Исключить из поиска: " : "Искать в ") + service.name;
     }
 
     function clearSearch() {
@@ -118,18 +99,16 @@ function Header({ user, services, onLogout, onSearch, onServicesChange, searchQu
 
     const serviceTags = (
         <span className="tags">
-            {linkedServices.map((service) => (
+            {searchableServices.map((service) => (
                 <button
                     key={service.id}
                     type="button"
                     className={
                         "tag tag-button"
-                        + (service.online ? " active" : "")
-                        + (unavailable.includes(service.id) ? " unavailable" : "")
+                        + (isSearchEnabled(service) ? " active" : "")
                     }
                     title={getTagTitle(service)}
-                    disabled={togglingService !== null}
-                    onClick={() => toggleService(service)}
+                    onClick={() => onToggleSearchService(service.id)}
                 >
                     {service.code}
                 </button>
@@ -178,19 +157,18 @@ function Header({ user, services, onLogout, onSearch, onServicesChange, searchQu
                     </div>
                 )}
             </div>
-            {isMobile && searchQuery !== "" && linkedServices.length > 0 && (
+            {isMobile && searchQuery !== "" && searchableServices.length > 0 && (
                 <div className="source-chips" role="group" aria-label="Где искать">
-                    {linkedServices.map((service) => (
+                    {searchableServices.map((service) => (
                         <label
                             key={service.id}
-                            className={unavailable.includes(service.id) ? "source-chip unavailable" : "source-chip"}
+                            className="source-chip"
                             title={getTagTitle(service)}
                         >
                             <input
                                 type="checkbox"
-                                checked={service.online}
-                                disabled={togglingService !== null}
-                                onChange={() => toggleService(service)}
+                                checked={isSearchEnabled(service)}
+                                onChange={() => onToggleSearchService(service.id)}
                             />
                             <span className="source-chip-box" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">

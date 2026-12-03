@@ -23,6 +23,7 @@ function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPl
     const {
         user,
         services,
+        searchServices,
         files,
         currentTrack,
         currentTrackId,
@@ -35,7 +36,7 @@ function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPl
         onFileDeleted,
     } = useAppContext();
     const playingFileId = currentTrack.service === "local" ? Number(currentTrack.serviceId) : null;
-    const enabledKey = services.filter((service) => service.online).map((service) => service.id).join(",");
+    const enabledKey = searchServices.join(",");
 
     if (searchQuery !== "") {
         return (
@@ -46,6 +47,7 @@ function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPl
                     query={searchQuery}
                     currentTrack={currentTrack}
                     services={services}
+                    searchServices={searchServices}
                     files={files}
                     onPlay={onPlay}
                     onClose={() => onSearch("")}
