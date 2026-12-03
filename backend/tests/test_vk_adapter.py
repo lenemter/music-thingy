@@ -189,7 +189,7 @@ def test_search_tracks(adapter, vk):
     vk.search_songs_by_text.return_value = [make_song(), make_song(track_id=112)]
     result = adapter.search("query", limit=5)
     assert [t.service_id for t in result.tracks] == ["222_111", "222_112"]
-    vk.search_songs_by_text.assert_called_once_with("query", count=5)
+    vk.search_songs_by_text.assert_called_once_with("query", count=5, offset=0)
 
 
 def test_search_respects_limit(adapter, vk):
