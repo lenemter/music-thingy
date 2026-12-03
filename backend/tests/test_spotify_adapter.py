@@ -182,6 +182,45 @@ def test_spotify_adapter_search_clamps_limit_to_10():
     assert kwargs["params"]["limit"] == 10
 
 
+def test_spotify_adapter_paginates_album_tracks():
+    client = MagicMock(spec=httpx.Client)
+    page1_items = [
+        {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "Artist"}]}
+        for i in range(50)
+    ]
+    page2_items = [
+        {"id": f"t{i}", "name": f"Track {i}", "artists": [{"name": "Artist"}]}
+        for i in range(50, 65)
+    ]
+    client.request.side_effect = [
+        _mock_response(
+            200,
+            {
+                "id": "alb1",
+                "name": "Big Album",
+                "artists": [{"name": "Artist"}],
+                "images": [{"url": "https://img/alb.jpg"}],
+                "total_tracks": 65,
+                "tracks": {
+                    "items": page1_items,
+                    "next": "https://api.spotify.com/v1/albums/alb1/tracks?offset=50&limit=50",
+                },
+            },
+        ),
+        _mock_response(200, {"items": page2_items, "next": None}),
+    ]
+
+    adapter = SpotifyAdapter(token="tok", client=client)
+    alb = adapter.get_album("alb1")
+    assert alb is not None
+    assert alb.tracks is not None
+    assert len(alb.tracks) == 65
+    assert alb.tracks[0].service_id == "t0"
+    assert alb.tracks[-1].service_id == "t64"
+    assert alb.tracks[-1].album == "Big Album"
+    assert client.request.call_count == 2
+
+
 def test_spotify_oauth_exchange_and_token_endpoint(client: TestClient):
     from tests.test_music_api import get_auth_headers
 
