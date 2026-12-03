@@ -325,6 +325,7 @@ class MusicAggregator:
         all_albums: list[AlbumDTO] = []
         all_playlists: list[PlaylistDTO] = []
         all_errors: list[ServiceErrorDTO] = []
+        best_ranks: dict[str, dict[Service, int]] = {}
 
         # Record missing adapter errors
         for m in missing_services:
@@ -337,13 +338,18 @@ class MusicAggregator:
             )
 
         for r in results:
+            for rank, t in enumerate(r.tracks):
+                key = self._track_key(t)
+                svc_ranks = best_ranks.setdefault(key, {})
+                if t.service not in svc_ranks or rank < svc_ranks[t.service]:
+                    svc_ranks[t.service] = rank
             all_tracks.extend(r.tracks)
             all_artists.extend(r.artists)
             all_albums.extend(r.albums)
             all_playlists.extend(r.playlists)
             all_errors.extend(r.errors)
 
-        merged_tracks = self._aggregate_tracks(all_tracks)
+        merged_tracks = self._rank_tracks(self._aggregate_tracks(all_tracks), query, best_ranks)
 
         return SearchResultDTO(
             query=query,
@@ -355,14 +361,52 @@ class MusicAggregator:
             has_more=any(r.has_more for r in results),
         )
 
+    @staticmethod
+    def _norm_text(value: str) -> str:
+        return " ".join("".join(ch for ch in value.casefold() if ch.isalnum() or ch.isspace()).split())
+
+    @classmethod
+    def _track_key(cls, track: TrackDTO) -> str:
+        return f"{cls._norm_text(track.title)}::{cls._norm_text(track.artist_display)}"
+
+    def _rank_tracks(
+        self,
+        tracks: list[TrackDTO],
+        query: str,
+        best_ranks: dict[str, dict[Service, int]],
+    ) -> list[TrackDTO]:
+        """Rank merged tracks by multi-service RRF position and text match to `query`."""
+        norm_q = self._norm_text(query)
+        q_tokens = norm_q.split()
+
+        def _score(track: TrackDTO) -> float:
+            norm_title = self._norm_text(track.title)
+            norm_artist = self._norm_text(track.artist_display)
+            combined = f"{norm_title} {norm_artist}"
+
+            if norm_q and (norm_title == norm_q or norm_artist == norm_q):
+                text_score = 3.0
+            elif norm_q and (norm_title.startswith(norm_q) or norm_artist.startswith(norm_q)):
+                text_score = 2.0
+            elif q_tokens and all(tok in combined for tok in q_tokens):
+                text_score = 1.2
+            elif q_tokens and any(tok in combined for tok in q_tokens):
+                text_score = 0.4
+            else:
+                text_score = 0.0
+
+            svc_ranks = best_ranks.get(self._track_key(track), {})
+            rrf = sum(1.0 / (5 + rank) for rank in svc_ranks.values())
+            meta = (0.05 if track.is_playable else 0.0) + (0.02 if track.artwork_url else 0.0) + (0.01 if track.duration_ms else 0.0)
+            return text_score + rrf + meta
+
+        return sorted(tracks, key=_score, reverse=True)
+
     def _aggregate_tracks(self, tracks: list[TrackDTO]) -> list[TrackDTO]:
         """Groups matching tracks across services to combine `sources` tags (e.g. ['ЯМ', 'YT'])."""
         by_key: dict[str, list[TrackDTO]] = {}
         for t in tracks:
-            norm_title = "".join(ch for ch in t.title.lower() if ch.isalnum() or ch.isspace()).strip()
-            norm_artist = "".join(ch for ch in t.artist_display.lower() if ch.isalnum() or ch.isspace()).strip()
-            key = f"{norm_title}::{norm_artist}"
-            by_key.setdefault(key, []).append(t)
+            by_key.setdefault(self._track_key(t), []).append(t)
 
         merged: list[TrackDTO] = []
         for group in by_key.values():

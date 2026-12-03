@@ -159,3 +159,45 @@ def test_track_deduplication(mock_aggregator):
     merged = mock_aggregator._aggregate_tracks([t1, t2])
     assert len(merged) == 1
     assert set(merged[0].sources) == {"ЯМ", "SP"}
+
+
+@pytest.mark.asyncio
+async def test_search_ranks_exact_and_multi_service_first():
+    class _YandexStub(DummyMockAdapter):
+        service = Service.YANDEX
+
+        def search(self, query: str, types=frozenset({SearchType.TRACK}), limit: int = 10, offset: int = 0):
+            return SearchResultDTO(
+                query=query,
+                tracks=(
+                    TrackDTO(service=Service.YANDEX, service_id="y1", title="Натурал", artists=("Artist 1",)),
+                    TrackDTO(service=Service.YANDEX, service_id="y2", title="Natural (Remix)", artists=("Artist 2",)),
+                    TrackDTO(service=Service.YANDEX, service_id="y3", title="Natural", artists=("Imagine Dragons",)),
+                ),
+            )
+
+    class _SpotifyStub(DummyMockAdapter):
+        service = Service.SPOTIFY
+
+        def search(self, query: str, types=frozenset({SearchType.TRACK}), limit: int = 10, offset: int = 0):
+            return SearchResultDTO(
+                query=query,
+                tracks=(
+                    TrackDTO(service=Service.SPOTIFY, service_id="s1", title="Natural", artists=("Imagine Dragons",)),
+                    TrackDTO(service=Service.SPOTIFY, service_id="s2", title="Natural", artists=("Other Artist",)),
+                ),
+            )
+
+    agg = MusicAggregator()
+    res = await agg.search(
+        "natural",
+        services=[Service.YANDEX, Service.SPOTIFY],
+        user_adapters={Service.YANDEX: _YandexStub(), Service.SPOTIFY: _SpotifyStub()},
+    )
+    titles = [(t.title, t.artist_display) for t in res.tracks]
+    assert titles == [
+        ("Natural", "Imagine Dragons"),
+        ("Natural", "Other Artist"),
+        ("Natural (Remix)", "Artist 2"),
+        ("Натурал", "Artist 1"),
+    ]
