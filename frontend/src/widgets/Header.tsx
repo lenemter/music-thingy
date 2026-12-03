@@ -33,7 +33,9 @@ function Header({ user, services, onLogout, onSearch, searchQuery = "" }: Header
     }
 
     function getTagTitle(service: Service) {
-        return (isSearchEnabled(service) ? "Исключить из поиска: " : "Искать в ") + service.name;
+        return (isSearchEnabled(service) ? "Исключить из поиска: " : "Искать в ")
+            + service.name
+            + (isMobile ? "" : " (Shift+клик — только этот)");
     }
 
     function clearSearch() {
@@ -108,7 +110,7 @@ function Header({ user, services, onLogout, onSearch, searchQuery = "" }: Header
                         + (isSearchEnabled(service) ? " active" : "")
                     }
                     title={getTagTitle(service)}
-                    onClick={() => onToggleSearchService(service.id)}
+                    onClick={(event) => onToggleSearchService(service.id, event.shiftKey)}
                 >
                     {service.code}
                 </button>

@@ -263,7 +263,17 @@ function App() {
         .filter((service) => service.linked && service.online && !disabledSearchServices.includes(service.id))
         .map((service) => service.id);
 
-    function toggleSearchService(id: ServiceId) {
+    function toggleSearchService(id: ServiceId, solo = false) {
+        if (solo) {
+            const onlineIds = services
+                .filter((service) => service.linked && service.online)
+                .map((service) => service.id);
+            const isAlreadySolo = searchServices.length === 1 && searchServices[0] === id;
+            setDisabledSearchServices(
+                isAlreadySolo ? [] : onlineIds.filter((item) => item !== id)
+            );
+            return;
+        }
         setDisabledSearchServices((prev) =>
             prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
         );
