@@ -577,6 +577,62 @@ class SpotifyAdapter(BaseMusicAdapter):
 
         return result[:limit]
 
+    def sync_user_favorites(
+        self,
+        known_latest_added_at: str | None = None,
+        known_total: int | None = None,
+        max_items: int = 500,
+    ) -> tuple[list[tuple[TrackDTO, str | None]], str | None, int | None, bool]:
+        """Incrementally sync Spotify saved tracks using `added_at` and `total`.
+
+        Returns `(items_with_added_at, new_latest_added_at, remote_total, is_full_sync)`.
+        """
+        data = self._request("GET", "/me/tracks", params={"offset": 0, "limit": 50}) or {}
+        items = data.get("items") or []
+        remote_total = data.get("total") if isinstance(data.get("total"), int) else None
+        first_added_at = (
+            str(items[0]["added_at"])
+            if items and isinstance(items[0], dict) and items[0].get("added_at")
+            else None
+        )
+
+        # Fast-path: nothing added and nothing removed
+        if (
+            known_latest_added_at
+            and first_added_at == known_latest_added_at
+            and remote_total is not None
+            and remote_total == known_total
+        ):
+            return ([], known_latest_added_at, remote_total, False)
+
+        is_incremental = bool(
+            known_latest_added_at
+            and (known_total is None or remote_total is None or remote_total >= known_total)
+        )
+
+        collected: list[tuple[TrackDTO, str | None]] = []
+        offset = 0
+        page_data = data
+        while len(collected) < max_items:
+            page_items = page_data.get("items") or []
+            reached_known = False
+            for entry in page_items:
+                if not isinstance(entry, dict):
+                    continue
+                added_at = str(entry["added_at"]) if entry.get("added_at") else None
+                if is_incremental and known_latest_added_at and added_at and added_at <= known_latest_added_at:
+                    reached_known = True
+                    break
+                if dt := _to_track(entry.get("track"), liked=True):
+                    collected.append((dt, added_at))
+
+            if reached_known or not page_data.get("next") or len(page_items) < 50 or len(collected) >= max_items:
+                break
+            offset += len(page_items)
+            page_data = self._request("GET", "/me/tracks", params={"offset": offset, "limit": 50}) or {}
+
+        return (collected[:max_items], first_added_at, remote_total, not is_incremental)
+
     def get_user_favorites(self, account_id: str | None = None, limit: int = 50) -> list[TrackDTO]:
         result: list[TrackDTO] = []
         offset = 0

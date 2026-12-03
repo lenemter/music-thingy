@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.crypto import decrypt_secret
 from app.core.streaming import create_service_stream_signature, create_stream_signature
-from app.models.like import UserLike
+from app.models.like import UserLike, UserServiceFavorite
 from app.models.service_account import UserServiceAccount
 from app.models.upload import UserUpload
 from app.models.user import User
@@ -48,7 +48,14 @@ async def get_user_liked_keys(db: AsyncSession, user_id: int | None) -> set[tupl
         return set()
     stmt = select(UserLike.service, UserLike.service_id).where(UserLike.user_id == user_id)
     res = await db.exec(stmt)
-    return {(str(s), sid) for s, sid in res.all()}
+    keys = {(str(s), sid) for s, sid in res.all()}
+    stmt_svc = select(UserServiceFavorite.service, UserServiceFavorite.service_id).where(
+        UserServiceFavorite.user_id == user_id,
+        UserServiceFavorite.unliked == False,
+    )
+    res_svc = await db.exec(stmt_svc)
+    keys.update((str(s), sid) for s, sid in res_svc.all())
+    return keys
 
 
 def yandex_proxy_url(service: Service | str, service_id: ServiceId, user_id: int | None) -> str | None:

@@ -296,6 +296,54 @@ def test_spotify_adapter_formats_retry_after_on_429():
     assert "через 1 ч" in str(exc.value)
 
 
+def test_spotify_adapter_sync_user_favorites_incremental():
+    client = MagicMock(spec=httpx.Client)
+    # 1. Fast-path: same added_at & total -> 1 request, 0 items returned
+    client.request.return_value = _mock_response(
+        200,
+        {
+            "total": 10,
+            "items": [
+                {"added_at": "2026-12-01T10:00:00Z", "track": {"id": "t1", "name": "Old", "artists": [{"name": "A"}]}},
+            ],
+            "next": "https://api.spotify.com/v1/me/tracks?offset=50",
+        },
+    )
+    adapter = SpotifyAdapter(token="tok", client=client)
+    items, latest, total, is_full = adapter.sync_user_favorites(
+        known_latest_added_at="2026-12-01T10:00:00Z",
+        known_total=10,
+    )
+    assert items == []
+    assert latest == "2026-12-01T10:00:00Z"
+    assert total == 10
+    assert is_full is False
+    assert client.request.call_count == 1
+
+    # 2. Incremental: 1 new track added above known_latest_added_at -> 1 request, only new track returned
+    client.request.reset_mock()
+    client.request.return_value = _mock_response(
+        200,
+        {
+            "total": 11,
+            "items": [
+                {"added_at": "2026-12-02T12:00:00Z", "track": {"id": "t_new", "name": "New", "artists": [{"name": "A"}]}},
+                {"added_at": "2026-12-01T10:00:00Z", "track": {"id": "t1", "name": "Old", "artists": [{"name": "A"}]}},
+            ],
+            "next": "https://api.spotify.com/v1/me/tracks?offset=50",
+        },
+    )
+    items, latest, total, is_full = adapter.sync_user_favorites(
+        known_latest_added_at="2026-12-01T10:00:00Z",
+        known_total=10,
+    )
+    assert [t.service_id for t, _ in items] == ["t_new"]
+    assert latest == "2026-12-02T12:00:00Z"
+    assert total == 11
+    assert is_full is False
+    assert client.request.call_count == 1
+
+
 def test_spotify_oauth_exchange_and_token_endpoint(client: TestClient):
     from tests.test_music_api import get_auth_headers
 
