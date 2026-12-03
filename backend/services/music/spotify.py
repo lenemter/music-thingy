@@ -355,11 +355,43 @@ class SpotifyAdapter(BaseMusicAdapter):
         data = self._request("GET", f"/artists/{service_id}", allow_404=True)
         return _to_artist(data)
 
+    def _paginate_tracks(
+        self,
+        initial_page: dict[str, Any],
+        path: str,
+        page_limit: int,
+        max_items: int = 500,
+    ) -> list[Any]:
+        """Follow Spotify `next` pagination links for album/playlist track pages."""
+        tracks_page = initial_page
+        raw_items = list(tracks_page.get("items") or [])
+        offset = len(raw_items)
+        while tracks_page.get("next") and len(raw_items) < max_items:
+            next_page = self._request(
+                "GET",
+                path,
+                params={"offset": offset, "limit": page_limit},
+                allow_404=True,
+            )
+            if not next_page:
+                break
+            page_items = next_page.get("items") or []
+            if not page_items:
+                break
+            raw_items.extend(page_items)
+            offset += len(page_items)
+            tracks_page = next_page
+        return raw_items
+
     def get_album(self, service_id: str) -> AlbumDTO | None:
         data = self._request("GET", f"/albums/{service_id}", allow_404=True)
         if not data:
             return None
-        raw_items = (data.get("tracks") or {}).get("items") or []
+        raw_items = self._paginate_tracks(
+            data.get("tracks") or {},
+            f"/albums/{service_id}/tracks",
+            page_limit=50,
+        )
         tracks = tuple(dt for item in raw_items if (dt := _to_track(item, album_override=data)))
         return _to_album(data, tracks=tracks or None)
 
@@ -393,24 +425,11 @@ class SpotifyAdapter(BaseMusicAdapter):
         if not data:
             return None
 
-        tracks_page = data.get("tracks") or {}
-        raw_items = list(tracks_page.get("items") or [])
-        offset = len(raw_items)
-        while tracks_page.get("next") and len(raw_items) < 500:
-            next_page = self._request(
-                "GET",
-                f"/playlists/{service_id}/tracks",
-                params={"offset": offset, "limit": 100},
-                allow_404=True,
-            )
-            if not next_page:
-                break
-            page_items = next_page.get("items") or []
-            if not page_items:
-                break
-            raw_items.extend(page_items)
-            offset += len(page_items)
-            tracks_page = next_page
+        raw_items = self._paginate_tracks(
+            data.get("tracks") or {},
+            f"/playlists/{service_id}/tracks",
+            page_limit=100,
+        )
 
         tracks = tuple(
             dt
