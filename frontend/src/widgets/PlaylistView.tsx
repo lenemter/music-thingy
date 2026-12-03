@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import TrackRow from "../entities/TrackRow.tsx";
 import { TrackListSkeleton } from "../entities/Skeleton.tsx";
 import PlaylistCover from "../entities/PlaylistCover.tsx";
@@ -10,6 +10,7 @@ import { getTrackKey } from "../shared/favorites.ts";
 import { formatLongTime, trackCount } from "../shared/format.ts";
 import { getServiceName } from "../shared/music/services.ts";
 import { showToast } from "../shared/toast.ts";
+import { useVirtualWindow } from "../shared/useVirtualWindow.ts";
 import type { LibraryPlaylist } from "../shared/usePlaylists.ts";
 import type { Service, Track } from "../shared/types.ts";
 import PlayIcon from "../shared/icons/play.svg?react";
@@ -41,11 +42,8 @@ function keepRemoved(shown: Track[], current: Track[]) {
 
 function PlaylistView(props: PlaylistViewProps) {
     const { playlist, services, currentTrackId, onBack, onRename, onDelete, onOpenSources } = props;
+    const onPlayProp = props.onPlay;
 
-    function onPlay(track: Track, queue: Track[]) {
-        markPlaylistPlayed(playlist.id);
-        props.onPlay(track, queue);
-    }
     const [loadedTracks, setLoadedTracks] = useState<Track[] | null>(null);
     const needsLoading = playlist.tracks === null && !playlist.unavailable;
     const [isLoading, setIsLoading] = useState(needsLoading);
@@ -87,10 +85,39 @@ function PlaylistView(props: PlaylistViewProps) {
         setLikedShown(keepRemoved(likedShown, playlist.tracks ?? []));
     }
 
-    const tracks = playlist.kind === "liked" ? likedShown : (playlist.tracks ?? loadedTracks ?? []);
-    const playable = tracks.filter((track) => !track.unavailable);
+    const tracks = useMemo(
+        () => (playlist.kind === "liked" ? likedShown : (playlist.tracks ?? loadedTracks ?? [])),
+        [playlist.kind, likedShown, playlist.tracks, loadedTracks],
+    );
+    const playable = useMemo(() => tracks.filter((track) => !track.unavailable), [tracks]);
     const unavailableCount = tracks.length - playable.length;
-    const duration = tracks.reduce((total, track) => total + (track.duration || 0), 0);
+    const duration = useMemo(
+        () => tracks.reduce((total, track) => total + (track.duration || 0), 0),
+        [tracks],
+    );
+    const { listRef, start, end, paddingTop, paddingBottom } = useVirtualWindow(tracks.length);
+    const visibleTracks = useMemo(() => tracks.slice(start, end), [tracks, start, end]);
+
+    const onPlay = useCallback((track: Track, queue: Track[]) => {
+        markPlaylistPlayed(playlist.id);
+        onPlayProp(track, queue);
+    }, [playlist.id, onPlayProp]);
+
+    const handleRowPlay = useCallback((item: Track) => {
+        onPlay(item, playable);
+    }, [onPlay, playable]);
+
+    const handleRemove = useMemo(() => {
+        if (playlist.kind !== "user") {
+            return undefined;
+        }
+        const playlistId = playlist.playlistId;
+        return (item: Track) => {
+            removeTrackFromPlaylist(playlistId, item).catch((err) => {
+                showToast(err instanceof Error ? err.message : "Не удалось убрать трек");
+            });
+        };
+    }, [playlist]);
     const meta = [trackCount(playlist.tracks ? tracks.length : (loadedTracks?.length ?? playlist.tracksCount))];
     if (duration > 0) {
         meta.push(formatLongTime(Math.round(duration / 60)));
@@ -151,23 +178,21 @@ function PlaylistView(props: PlaylistViewProps) {
             )}
 
             {tracks.length > 0 && (
-                <ol className="track-list">
-                    {tracks.map((track, index) => (
+                <ol
+                    ref={listRef}
+                    className="track-list"
+                    style={paddingTop > 0 || paddingBottom > 0 ? { paddingTop, paddingBottom } : undefined}
+                >
+                    {visibleTracks.map((track, index) => (
                         <TrackRow
                             key={track.id}
                             track={track}
-                            number={index + 1}
+                            number={start + index + 1}
                             isPlaying={track.id === currentTrackId}
                             services={services}
-                            onPlay={(item) => onPlay(item, playable)}
+                            onPlay={handleRowPlay}
                             onUnavailableClick={onOpenSources}
-                            onRemove={playlist.kind === "user"
-                                ? (item) => {
-                                    removeTrackFromPlaylist(playlist.playlistId, item).catch((err) => {
-                                        showToast(err instanceof Error ? err.message : "Не удалось убрать трек");
-                                    });
-                                }
-                                : undefined}
+                            onRemove={handleRemove}
                         />
                     ))}
                 </ol>

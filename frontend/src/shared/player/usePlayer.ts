@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Track } from "../types.ts";
 import { createEngine, prefetchSource, resolveSource } from "./source.ts";
+import { getPlayerProgress, setPlayerProgress } from "./progressStore.ts";
 import { startTrimFadeLoop } from "./trimFade.ts";
 import { getTrim } from "./trims.ts";
 import type { Trim } from "./trims.ts";
@@ -47,9 +48,12 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
     const [index, setIndex] = useState(initialIndex);
     const [isPlaying, setIsPlaying] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
-    const [currentTime, setCurrentTime] = useState(0);
-    const [duration, setDuration] = useState(initialQueue[initialIndex]?.duration ?? 0);
     const [volume, setVolumeState] = useState(loadVolume);
+
+    useEffect(() => {
+        setPlayerProgress(0, initialQueue[initialIndex]?.duration ?? 0);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const [isShuffle, setIsShuffle] = useState(false);
     const [repeat, setRepeat] = useState<RepeatMode>("off");
     const [error, setError] = useState("");
@@ -76,7 +80,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         lastTimeRef.current = { ...lastTimeRef.current, time: seconds, stamp: performance.now() };
         pendingSeekRef.current = { target: seconds, until: Date.now() + 1500 };
         engineRef.current?.seek(seconds);
-        setCurrentTime(seconds);
+        setPlayerProgress(seconds);
     }
 
     function withUpcoming(list: Track[], trackIndex: number) {
@@ -102,8 +106,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
 
         setQueue(list);
         setIndex(trackIndex);
-        setCurrentTime(0);
-        setDuration(track.duration);
+        setPlayerProgress(0, track.duration);
         setIsPlaying(false);
         setError("");
         setExternalUrl(undefined);
@@ -135,10 +138,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
                     }
                     pendingSeekRef.current = null;
                     lastTimeRef.current = { time, stamp: performance.now(), total: total > 0 ? total : lastTimeRef.current.total };
-                    setCurrentTime(time);
-                    if (total > 0) {
-                        setDuration(total);
-                    }
+                    setPlayerProgress(time, total > 0 ? total : undefined);
                     const trim = effectiveTrim(track);
                     if (!trim || trimHoldRef.current) {
                         trimEndFired = false;
@@ -210,7 +210,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
                 pendingSeekRef.current = { target: trim.start, until: Date.now() + 1500 };
                 lastTimeRef.current = { ...lastTimeRef.current, time: trim.start, stamp: performance.now() };
                 engine.seek(trim.start);
-                setCurrentTime(trim.start);
+                setPlayerProgress(trim.start);
                 engine.setVolume(0);
             }
             engine.play();
@@ -291,7 +291,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
     }
 
     function prev() {
-        if (currentTime > trackStart() + 3 || queue.length < 2) {
+        if (getPlayerProgress().currentTime > trackStart() + 3 || queue.length < 2) {
             seek(trackStart());
         } else if (index > 0) {
             startTrack(queue, index - 1);
@@ -376,7 +376,7 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         engineRef.current = null;
         setIsPlaying(false);
         setIsLoading(false);
-        setCurrentTime(0);
+        setPlayerProgress(0);
         if ("mediaSession" in navigator) {
             navigator.mediaSession.metadata = null;
         }
@@ -431,8 +431,6 @@ export function usePlayer(initialQueue: Track[], initialIndex = 0) {
         currentTrack,
         isPlaying,
         isLoading,
-        currentTime,
-        duration,
         volume,
         isShuffle,
         repeat,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import Cover from "./Cover.tsx";
 import { fallbackCover } from "../shared/coverTemplates.ts";
 import { formatTime } from "../shared/format.ts";
@@ -112,4 +112,4 @@ function TrackRow({ track, number, isPlaying, services, onPlay, onRemove, onUnav
     )
 }
 
-export default TrackRow
+export default memo(TrackRow)
