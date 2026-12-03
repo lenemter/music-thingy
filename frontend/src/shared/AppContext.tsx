@@ -10,7 +10,7 @@ export type AppContextValue = {
     currentTrack: Track
     currentTrackId: string | null
     onServicesChange: (services: Service[]) => void
-    onToggleSearchService: (id: ServiceId) => void
+    onToggleSearchService: (id: ServiceId, solo?: boolean) => void
     onFilesChange: (files: UserFile[]) => void
     onFileDeleted: (file: UserFile) => void
     onLogout: () => void
