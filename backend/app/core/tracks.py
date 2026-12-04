@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.crypto import decrypt_secret
+from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.streaming import create_service_stream_signature, create_stream_signature
 from app.models.like import UserLike, UserServiceFavorite
 from app.models.service_account import UserServiceAccount
@@ -122,6 +123,49 @@ async def get_user_adapter(
         token=decrypt_secret(acc.token),
         extra_data=decrypt_secret(acc.extra_data),
     )
+
+
+async def persist_refreshed_adapter(
+    db: AsyncSession,
+    user_id: int,
+    service: Service,
+    adapter: BaseMusicAdapter,
+) -> None:
+    """Persist refreshed OAuth credentials (e.g. Spotify) back to UserServiceAccount."""
+    pop_fn = getattr(adapter, "pop_refreshed_credentials", None)
+    if not callable(pop_fn):
+        return
+    creds = pop_fn()
+    if not creds:
+        return
+    new_token, new_refresh_token, new_expires_at = creds
+    stmt = select(UserServiceAccount).where(
+        UserServiceAccount.user_id == user_id,
+        UserServiceAccount.service == service,
+    )
+    acc = (await db.exec(stmt)).first()
+    if not acc:
+        return
+
+    extra: dict[str, Any] = {}
+    raw_extra = decrypt_secret(acc.extra_data)
+    if raw_extra:
+        try:
+            parsed = json.loads(raw_extra)
+            if isinstance(parsed, dict):
+                extra = parsed
+        except json.JSONDecodeError:
+            extra = {}
+
+    if new_refresh_token:
+        extra["refresh_token"] = new_refresh_token
+        acc.refresh_token = encrypt_secret(new_refresh_token)
+    if new_expires_at is not None:
+        extra["expires_at"] = new_expires_at
+    acc.token = encrypt_secret(new_token)
+    acc.extra_data = encrypt_secret(json.dumps(extra))
+    db.add(acc)
+    await db.commit()
 
 
 async def resolve_track_snapshot(

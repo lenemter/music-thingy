@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Navbar from "./widgets/Navbar.tsx";
 import Header from "./widgets/Header.tsx";
 import MainPage from "./pages/MainPage.tsx";
@@ -6,12 +6,14 @@ import AuthPage from "./pages/AuthPage.tsx";
 import Player from "./widgets/Player.tsx";
 import SourcesModal from "./widgets/SourcesModal.tsx";
 import { tracks as demoTracks } from "./shared/data.ts";
-import { addToHistory, getHistory } from "./shared/history.ts";
+import { addToHistory, getHistory, removeFromHistory } from "./shared/history.ts";
 import { loadSession, saveSession } from "./shared/player/session.ts";
 import { createWaveStream } from "./shared/waveStream.ts";
 import type { Service, Track, User, UserFile } from "./shared/types.ts";
 import type { ServiceId } from "./shared/music/types.ts";
-import { fetchMe, fetchServices, loadUser, logout, refreshTokens } from "./shared/api.ts";
+import { fetchMe, fetchNextWaveTracks, fetchServices, loadUser, logout, refreshTokens, sendRecommendationFeedback } from "./shared/api.ts";
+import { trackFromRead } from "./shared/music/convert.ts";
+import type { FeedbackAction } from "./shared/music/types.ts";
 import { defaultServices } from "./shared/music/services.ts";
 import { usePlayer } from "./shared/player/usePlayer.ts";
 import LibraryPage from "./pages/LibraryPage.tsx";
@@ -63,7 +65,7 @@ function App() {
     const isMobile = useIsMobile();
     const [files, setFiles] = useState<UserFile[]>([]);
     const [servicesReady, setServicesReady] = useState(false);
-    const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave, togglePlaylistHidden } = usePlaylists(user, services, files, servicesReady);
+    const { playlists, serviceErrors, isLoading: isLoadingPlaylists, recentTracks, continuePlaylists, wave, refreshWave, togglePlaylistHidden } = usePlaylists(user, services, files, servicesReady);
     const [nameModal, setNameModal] = useState<NameModal | null>(null);
     const [trackToAdd, setTrackToAdd] = useState<Track | null>(null);
     const hasDialog = trackToAdd !== null || nameModal !== null;
@@ -93,19 +95,78 @@ function App() {
         saveSession(player.queue, player.index, activeWaveSeed);
     }, [player.queue, player.index, activeWaveSeed]);
 
+    useEffect(() => {
+        if (!user) {
+            player.setOnPlaybackEvent(null);
+            return;
+        }
+        const actionMap: Record<"start" | "complete" | "skip", FeedbackAction> = {
+            start: "play_start",
+            complete: "play_complete",
+            skip: "skip",
+        };
+        player.setOnPlaybackEvent(({ type, track, listenedSeconds }) => {
+            if (!track.service || !track.serviceId) {
+                return;
+            }
+            sendRecommendationFeedback({
+                service: track.service,
+                service_id: track.serviceId,
+                action: actionMap[type],
+                listened_ms: Math.max(0, Math.round(listenedSeconds * 1000)),
+                duration_ms: Math.max(0, Math.round((track.duration || 0) * 1000)),
+                title: track.title,
+                artist: track.artist,
+            }).catch(() => {});
+        });
+        return () => {
+            player.setOnPlaybackEvent(null);
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user]);
+
+    const wavePrefetchingRef = useRef(false);
+    function buildEndlessWaveStream(tracks: Track[], seed: string, recent: Track[] = []) {
+        const stream = createWaveStream(tracks, seed, recent, {
+            onLowBuffer: (seenKeys) => {
+                if (!user || wavePrefetchingRef.current) {
+                    return;
+                }
+                wavePrefetchingRef.current = true;
+                const seedTrack = player.currentTrack;
+                fetchNextWaveTracks({
+                    limit: 15,
+                    exclude: seenKeys.slice(-40),
+                    seedService: seedTrack?.service,
+                    seedServiceId: seedTrack?.serviceId,
+                })
+                    .then((res) => {
+                        if (res.tracks.length > 0) {
+                            stream.appendTracks(res.tracks.map(trackFromRead));
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                        wavePrefetchingRef.current = false;
+                    });
+            },
+        });
+        return stream;
+    }
+
     const canResumeWave = !isWaveResumed && waveSeed !== undefined && wave.tracks.length > 1;
     useEffect(() => {
         if (!canResumeWave || !waveSeed) {
             return;
         }
-        const stream = createWaveStream(wave.tracks, waveSeed + ":resume:" + Date.now(), player.queue);
+        const stream = buildEndlessWaveStream(wave.tracks, waveSeed + ":resume:" + Date.now(), player.queue);
         player.setExtend(stream.take);
         setIsWaveResumed(true);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [canResumeWave]);
 
     function playWave(seed: string) {
-        const stream = createWaveStream(wave.tracks, seed);
+        const stream = buildEndlessWaveStream(wave.tracks, seed);
         let first = stream.take(Math.min(4, wave.tracks.length));
         if (first.length > 1 && player.currentTrack && first[0].id === player.currentTrack.id) {
             first = [...first.slice(1), ...stream.take(1)];
@@ -352,6 +413,11 @@ function App() {
                   searchQuery={searchQuery}
                   onOpenPlaylist={openPlaylist}
                   onPlayWave={playWave}
+                  onRemoveRecent={(track) => {
+                      removeFromHistory(track)
+                          .then(() => refreshWave(true))
+                          .catch(() => showToast("Не удалось удалить трек из недавних"));
+                  }}
                   onOpenLibrary={() => navigate({ page: "library", playlistId: null, query: "" })}
               />
               )}

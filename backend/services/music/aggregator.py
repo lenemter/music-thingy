@@ -472,5 +472,42 @@ class MusicAggregator:
             return None
         return await asyncio.to_thread(adapter.get_playlist, service_id)
 
+    async def get_similar_tracks(
+        self,
+        service: Service,
+        service_id: str,
+        limit: int = 20,
+        adapter: BaseMusicAdapter | None = None,
+    ) -> list[TrackDTO]:
+        adapter = adapter or self.get_adapter(service)
+        if not adapter:
+            return []
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(adapter.get_similar_tracks, service_id, limit),
+                timeout=self.REQUEST_TIMEOUT_SECONDS,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("Similar tracks failed for %s:%s: %s", service.value, service_id, e)
+            return []
+
+    async def get_personal_recommendations(
+        self,
+        service: Service,
+        limit: int = 30,
+        adapter: BaseMusicAdapter | None = None,
+    ) -> list[TrackDTO]:
+        adapter = adapter or self.get_adapter(service)
+        if not adapter:
+            return []
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(adapter.get_personal_recommendations, limit),
+                timeout=self.REQUEST_TIMEOUT_SECONDS,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning("Personal recommendations failed for %s: %s", service.value, e)
+            return []
+
 
 aggregator = MusicAggregator()

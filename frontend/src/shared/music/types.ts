@@ -155,3 +155,38 @@ export type TrackTrimRead = {
     end: number
     updated_at: string
 }
+
+export type FeedbackAction = "play_start" | "play_complete" | "skip" | "dislike" | "undislike"
+
+export type RecommendationFeedbackRequest = {
+    service: ServiceId
+    service_id: string
+    action: FeedbackAction
+    listened_ms?: number
+    duration_ms?: number
+    title?: string
+    artist?: string
+}
+
+export type RecommendationFeedbackResponse = {
+    service: string
+    service_id: string
+    play_count: number
+    complete_count: number
+    skip_count: number
+    disliked: boolean
+}
+
+export type WaveResponse = {
+    seed: string
+    date: string
+    title: string
+    description: string
+    tracks: TrackRead[]
+    duration: number
+    cached: boolean
+}
+
+export type WaveNextResponse = {
+    tracks: TrackRead[]
+}

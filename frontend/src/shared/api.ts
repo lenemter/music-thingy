@@ -7,12 +7,17 @@ import type {
     PlaybackInfo,
     PlaylistPlayRead,
     PlaylistRead,
+    RecommendationFeedbackRequest,
+    RecommendationFeedbackResponse,
     ServiceConnection,
+    ServiceId,
     ServiceItem,
     TrackRead,
     TrackRef,
     TrackTrimRead,
     UserPlaylistRead,
+    WaveNextResponse,
+    WaveResponse,
 } from "./music/types.ts";
 
 const TOKENS_KEY = "signal-tokens";
@@ -491,6 +496,18 @@ export async function recordTrackPlay(track: TrackRef): Promise<void> {
     await postJson("/api/history/tracks", track);
 }
 
+export async function deleteTrackFromHistory(service: string, serviceId: string): Promise<void> {
+    await requestJson(`/api/history/tracks/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
+        method: "DELETE",
+    });
+}
+
+export async function clearListeningHistory(): Promise<void> {
+    await requestJson("/api/history/tracks", {
+        method: "DELETE",
+    });
+}
+
 export async function fetchPlaylistPlays(): Promise<PlaylistPlayRead[]> {
     return requestJson("/api/history/playlists");
 }
@@ -517,4 +534,45 @@ export async function deleteTrackTrim(service: string, serviceId: string): Promi
     await requestJson(`/api/trims/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}`, {
         method: "DELETE",
     });
+}
+
+// ================= RECOMMENDATIONS =================
+
+export async function fetchDailyWave(limit = 30, refresh = false): Promise<WaveResponse> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (refresh) {
+        params.set("refresh", "true");
+    }
+    return requestJson(`/api/recommendations/wave?${params.toString()}`);
+}
+
+export async function fetchNextWaveTracks(options: {
+    limit?: number
+    exclude?: string[]
+    seedService?: ServiceId
+    seedServiceId?: string
+} = {}): Promise<WaveNextResponse> {
+    const params = new URLSearchParams({ limit: String(options.limit ?? 15) });
+    if (options.exclude) {
+        for (const key of options.exclude) {
+            params.append("exclude", key);
+        }
+    }
+    if (options.seedService) {
+        params.set("seed_service", options.seedService);
+    }
+    if (options.seedServiceId) {
+        params.set("seed_service_id", options.seedServiceId);
+    }
+    return requestJson(`/api/recommendations/next?${params.toString()}`);
+}
+
+export async function fetchSimilarTracks(service: ServiceId, serviceId: string, limit = 20): Promise<TrackRead[]> {
+    return requestJson(`/api/recommendations/similar/${encodeURIComponent(service)}/${encodeURIComponent(serviceId)}?limit=${limit}`);
+}
+
+export async function sendRecommendationFeedback(
+    payload: RecommendationFeedbackRequest,
+): Promise<RecommendationFeedbackResponse> {
+    return postJson("/api/recommendations/feedback", payload);
 }

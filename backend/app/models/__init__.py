@@ -1,6 +1,7 @@
 from app.models.history import UserListeningHistory, UserPlaylistHistory
 from app.models.like import UserLike, UserServiceFavorite, UserServiceFavoriteSync
 from app.models.playlist import HiddenServicePlaylist, UserPlaylist, UserPlaylistTrack
+from app.models.recommendation import UserTrackSignal, UserWaveCache
 from app.models.service_account import UserServiceAccount
 from app.models.trim import UserTrackTrim
 from app.models.upload import UserUpload
@@ -17,6 +18,8 @@ __all__ = [
     "UserServiceAccount",
     "UserServiceFavorite",
     "UserServiceFavoriteSync",
+    "UserTrackSignal",
     "UserTrackTrim",
     "UserUpload",
+    "UserWaveCache",
 ]

@@ -423,6 +423,21 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
             items = liked.get("tracks") or []
             return [t_dto for i in items if (t_dto := _to_track(i)) is not None][:limit]
 
+    def sync_user_favorites(
+        self,
+        known_latest_added_at: str | None = None,
+        known_total: int | None = None,
+        max_items: int = 500,
+    ) -> tuple[list[tuple[TrackDTO, str | None]], str | None, int | None, bool] | None:
+        if self._data_api is None:
+            return None
+        with _translate_errors():
+            return self._data_api.sync_liked_tracks(
+                known_latest_added_at=known_latest_added_at,
+                known_total=known_total,
+                max_items=max_items,
+            )
+
     def set_track_like(
         self,
         service_id: str,
@@ -436,3 +451,84 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
             except Exception as e:  # noqa: BLE001
                 log.warning("Failed to sync YouTube like: %s", e)
                 return False
+
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        if not service_id or limit <= 0:
+            return []
+        try:
+            with _translate_errors():
+                watch = self._yt.get_watch_playlist(
+                    videoId=service_id,
+                    limit=min(limit + 1, 50),
+                    radio=True,
+                )
+        except AdapterError as e:
+            log.warning("YouTube Music get_watch_playlist failed for %s: %s", service_id, e)
+            return []
+        raw_tracks = (watch or {}).get("tracks") or []
+        out: list[TrackDTO] = []
+        for item in raw_tracks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("videoId") == service_id:
+                continue
+            if (t_dto := _to_track(item)) is not None:
+                out.append(t_dto)
+                if len(out) >= limit:
+                    break
+        return out
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        if limit <= 0:
+            return []
+        out: list[TrackDTO] = []
+        seen_ids: set[str] = set()
+
+        # Prefer personalized radio from user's YouTube liked songs (returns tracks with durations)
+        try:
+            with _translate_errors():
+                liked = self._yt.get_liked_songs(limit=5) or {}
+            liked_tracks = liked.get("tracks") or []
+            seed_ids = [
+                str(t["videoId"])
+                for t in liked_tracks
+                if isinstance(t, dict) and t.get("videoId")
+            ][:3]
+            seen_ids.update(seed_ids)
+            per_seed = max(6, (limit // len(seed_ids)) + 2) if seed_ids else 0
+            for vid in seed_ids:
+                for t_dto in self.get_similar_tracks(vid, limit=per_seed):
+                    if t_dto.service_id not in seen_ids:
+                        seen_ids.add(t_dto.service_id)
+                        out.append(t_dto)
+                        if len(out) >= limit:
+                            return out
+        except AdapterError as e:
+            log.debug("YouTube Music liked-based recommendations skipped: %s", e)
+
+        try:
+            with _translate_errors():
+                shelves = self._yt.get_home(limit=4) or []
+        except AdapterError as e:
+            log.warning("YouTube Music get_home failed: %s", e)
+            return out
+
+        for shelf in shelves:
+            if not isinstance(shelf, dict):
+                continue
+            for item in shelf.get("contents") or []:
+                if not isinstance(item, dict) or not item.get("videoId"):
+                    continue
+                if (t_dto := _to_track(item)) is not None and t_dto.service_id not in seen_ids:
+                    seen_ids.add(t_dto.service_id)
+                    out.append(t_dto)
+                    if len(out) >= limit:
+                        return out
+        return out

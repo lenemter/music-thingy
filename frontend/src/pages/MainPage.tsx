@@ -16,10 +16,11 @@ type MainPageProps = {
     searchQuery: string
     onOpenPlaylist: (id: string) => void
     onPlayWave: (seed: string) => void
+    onRemoveRecent?: (track: Track) => void
     onOpenLibrary: () => void
 }
 
-function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPlaylist, onPlayWave, onOpenLibrary }: MainPageProps) {
+function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPlaylist, onPlayWave, onRemoveRecent, onOpenLibrary }: MainPageProps) {
     const {
         user,
         services,
@@ -69,6 +70,7 @@ function MainPage({ wave, recentTracks, continuePlaylists, searchQuery, onOpenPl
                     currentTrackId={currentTrackId}
                     services={services}
                     onPlay={onPlay}
+                    onRemove={onRemoveRecent}
                     onOpenSources={onOpenSources}
                 />
                 <OwnMusic

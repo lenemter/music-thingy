@@ -51,8 +51,9 @@ from app.schemas.music import (
 )
 from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
-from services.music.base import BaseMusicAdapter
+from services.music.base import AdapterError, BaseMusicAdapter
 from services.music.dto import (
+    ErrorKind,
     PlaylistDTO,
     SearchType,
     Service,
@@ -60,7 +61,7 @@ from services.music.dto import (
     stable_numeric_id,
 )
 from services.music.local import LocalFilesAdapter
-from services.music.spotify import SpotifyAdapter
+from services.recommendations.service import invalidate_wave_cache
 
 logger = logging.getLogger(__name__)
 
@@ -301,15 +302,16 @@ async def get_my_favorites(
     )
 
 
-async def _sync_spotify_favorites(
+async def _sync_cached_service_favorites(
     db: AsyncSession,
     user_id: int,
-    account: object,
-) -> list[TrackRead]:
-    """Incrementally sync Spotify saved tracks into local DB and return active favorites."""
+    account: UserServiceAccount,
+) -> list[TrackRead] | None:
+    """Incrementally sync favorites for services supporting `sync_user_favorites` into local DB."""
+    service = account.service
     sync_stmt = select(UserServiceFavoriteSync).where(
         UserServiceFavoriteSync.user_id == user_id,
-        UserServiceFavoriteSync.service == Service.SPOTIFY,
+        UserServiceFavoriteSync.service == service,
     )
     sync_row = (await db.exec(sync_stmt)).first()
 
@@ -323,46 +325,85 @@ async def _sync_spotify_favorites(
 
     if not is_fresh:
         adapter = aggregator.create_user_adapter(
-            Service.SPOTIFY,
+            service,
             token=getattr(account, "token", None),
             extra_data=getattr(account, "extra_data", None),
         )
-        if isinstance(adapter, SpotifyAdapter):
-            try:
-                items, new_latest, new_total, is_full_sync = await asyncio.to_thread(
-                    adapter.sync_user_favorites,
-                    sync_row.latest_added_at if sync_row else None,
-                    sync_row.remote_total if sync_row else None,
-                    500,
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Spotify favorites sync failed, using local copy: %s", exc)
-            else:
-                existing_rows = list(
-                    (
-                        await db.exec(
-                            select(UserServiceFavorite).where(
-                                UserServiceFavorite.user_id == user_id,
-                                UserServiceFavorite.service == Service.SPOTIFY,
-                            )
+        sync_fn = getattr(adapter, "sync_user_favorites", None)
+        if not callable(sync_fn):
+            return None
+        try:
+            max_sync_items = 5000 if service == Service.YOUTUBE else 500
+            sync_result = await asyncio.to_thread(
+                sync_fn,
+                sync_row.latest_added_at if sync_row else None,
+                sync_row.remote_total if sync_row else None,
+                max_sync_items,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("%s favorites sync failed, using local copy: %s", service.value, exc)
+        else:
+            if sync_result is None:
+                return None
+            items, new_latest, new_total, is_full_sync = sync_result
+            existing_rows = list(
+                (
+                    await db.exec(
+                        select(UserServiceFavorite).where(
+                            UserServiceFavorite.user_id == user_id,
+                            UserServiceFavorite.service == service,
                         )
-                    ).all()
-                )
-                by_sid = {r.service_id: r for r in existing_rows}
+                    )
+                ).all()
+            )
+            by_sid = {r.service_id: r for r in existing_rows}
 
-                if is_full_sync:
-                    unliked_ids = {r.service_id for r in existing_rows if r.unliked}
-                    for r in existing_rows:
-                        await db.delete(r)
-                    seen_sids: set[str] = set()
-                    for idx, (t, added_at) in enumerate(items):
-                        if t.service_id in seen_sids:
-                            continue
-                        seen_sids.add(t.service_id)
+            if is_full_sync:
+                unliked_ids = {r.service_id for r in existing_rows if r.unliked}
+                for r in existing_rows:
+                    await db.delete(r)
+                await db.flush()
+                seen_sids: set[str] = set()
+                for idx, (t, added_at) in enumerate(items):
+                    if t.service_id in seen_sids:
+                        continue
+                    seen_sids.add(t.service_id)
+                    db.add(
+                        UserServiceFavorite(
+                            user_id=user_id,
+                            service=service,
+                            service_id=t.service_id,
+                            title=t.title,
+                            artist=t.artist_display,
+                            cover=str(t.artwork_url) if t.artwork_url else None,
+                            duration=t.duration_seconds,
+                            added_at=added_at,
+                            position=idx,
+                            unliked=t.service_id in unliked_ids,
+                        )
+                    )
+            elif items:
+                shift = len(items)
+                for r in existing_rows:
+                    r.position += shift
+                seen_new: set[str] = set()
+                for idx, (t, added_at) in enumerate(items):
+                    if t.service_id in seen_new:
+                        continue
+                    seen_new.add(t.service_id)
+                    if t.service_id in by_sid:
+                        row = by_sid[t.service_id]
+                        row.title = t.title
+                        row.artist = t.artist_display
+                        row.cover = str(t.artwork_url) if t.artwork_url else None
+                        row.duration = t.duration_seconds
+                        row.added_at = added_at
+                        row.position = idx
+                    else:
                         db.add(
                             UserServiceFavorite(
                                 user_id=user_id,
-                                service=Service.SPOTIFY,
+                                service=service,
                                 service_id=t.service_id,
                                 title=t.title,
                                 artist=t.artist_display,
@@ -370,57 +411,25 @@ async def _sync_spotify_favorites(
                                 duration=t.duration_seconds,
                                 added_at=added_at,
                                 position=idx,
-                                unliked=t.service_id in unliked_ids,
+                                unliked=False,
                             )
                         )
-                elif items:
-                    shift = len(items)
-                    for r in existing_rows:
-                        r.position += shift
-                    seen_new: set[str] = set()
-                    for idx, (t, added_at) in enumerate(items):
-                        if t.service_id in seen_new:
-                            continue
-                        seen_new.add(t.service_id)
-                        if t.service_id in by_sid:
-                            row = by_sid[t.service_id]
-                            row.title = t.title
-                            row.artist = t.artist_display
-                            row.cover = str(t.artwork_url) if t.artwork_url else None
-                            row.duration = t.duration_seconds
-                            row.added_at = added_at
-                            row.position = idx
-                        else:
-                            db.add(
-                                UserServiceFavorite(
-                                    user_id=user_id,
-                                    service=Service.SPOTIFY,
-                                    service_id=t.service_id,
-                                    title=t.title,
-                                    artist=t.artist_display,
-                                    cover=str(t.artwork_url) if t.artwork_url else None,
-                                    duration=t.duration_seconds,
-                                    added_at=added_at,
-                                    position=idx,
-                                    unliked=False,
-                                )
-                            )
 
-                if sync_row is None:
-                    db.add(
-                        UserServiceFavoriteSync(
-                            user_id=user_id,
-                            service=Service.SPOTIFY,
-                            latest_added_at=new_latest,
-                            remote_total=new_total,
-                            synced_at=now_dt,
-                        )
+            if sync_row is None:
+                db.add(
+                    UserServiceFavoriteSync(
+                        user_id=user_id,
+                        service=service,
+                        latest_added_at=new_latest,
+                        remote_total=new_total,
+                        synced_at=now_dt,
                     )
-                else:
-                    sync_row.latest_added_at = new_latest
-                    sync_row.remote_total = new_total
-                    sync_row.synced_at = now_dt
-                await db.commit()
+                )
+            else:
+                sync_row.latest_added_at = new_latest
+                sync_row.remote_total = new_total
+                sync_row.synced_at = now_dt
+            await db.commit()
 
     fav_rows = list(
         (
@@ -428,7 +437,7 @@ async def _sync_spotify_favorites(
                 select(UserServiceFavorite)
                 .where(
                     UserServiceFavorite.user_id == user_id,
-                    UserServiceFavorite.service == Service.SPOTIFY,
+                    UserServiceFavorite.service == service,
                     UserServiceFavorite.unliked == False,
                 )
                 .order_by(UserServiceFavorite.position)  # type: ignore[arg-type]
@@ -467,16 +476,19 @@ async def get_my_liked(
     res_acc = await db.exec(stmt_acc)
     accounts = [decrypt_service_account(acc) for acc in res_acc.all()]
 
-    spotify_acc = next((a for a in accounts if a.service == Service.SPOTIFY), None)
-    if spotify_acc is not None:
-        spotify_tracks = await _sync_spotify_favorites(db, current_user.id, spotify_acc)
-        for tr in spotify_tracks:
-            if tr.track_key not in seen_keys:
-                seen_keys.add(tr.track_key)
-                merged_tracks.append(tr)
+    non_cached_accounts: list[UserServiceAccount] = []
+    for acc in accounts:
+        if acc.service in (Service.SPOTIFY, Service.YOUTUBE):
+            synced_tracks = await _sync_cached_service_favorites(db, current_user.id, acc)
+            if synced_tracks is not None:
+                for tr in synced_tracks:
+                    if tr.track_key not in seen_keys:
+                        seen_keys.add(tr.track_key)
+                        merged_tracks.append(tr)
+                continue
+        non_cached_accounts.append(acc)
 
-    non_spotify_accounts = [a for a in accounts if a.service != Service.SPOTIFY]
-    if non_spotify_accounts:
+    if non_cached_accounts:
         unliked_rows = (
             await db.exec(
                 select(UserServiceFavorite.service, UserServiceFavorite.service_id).where(
@@ -490,7 +502,7 @@ async def get_my_liked(
         cache_key = (
             current_user.id,
             current_user.email,
-            tuple((a.service.value, a.account_id, a.token) for a in non_spotify_accounts),
+            tuple((a.service.value, a.account_id, a.token) for a in non_cached_accounts),
         )
         now = time.monotonic()
         cached = _LIKED_FAVORITES_CACHE.get(cache_key)
@@ -499,7 +511,7 @@ async def get_my_liked(
             service_tracks = cached[2]
         else:
             fetch_limit = max(needed, 500) if offset == 0 else needed
-            service_tracks, _ = await aggregator.get_all_user_favorites(non_spotify_accounts, limit=fetch_limit)
+            service_tracks, _ = await aggregator.get_all_user_favorites(non_cached_accounts, limit=fetch_limit)
             if len(_LIKED_FAVORITES_CACHE) > 200:
                 _LIKED_FAVORITES_CACHE.clear()
             _LIKED_FAVORITES_CACHE[cache_key] = (now, fetch_limit, service_tracks)
@@ -567,6 +579,7 @@ async def like_track(
             duration=duration,
         )
         db.add(like_entry)
+        await invalidate_wave_cache(db, current_user.id)
         await db.commit()
     else:
         title = existing.title
@@ -585,6 +598,7 @@ async def like_track(
     ).first()
     if svc_fav and svc_fav.unliked:
         svc_fav.unliked = False
+        await invalidate_wave_cache(db, current_user.id)
         await db.commit()
 
     synced = await _sync_track_like(user_adapter, service, service_id, liked=True)
@@ -672,6 +686,7 @@ async def unlike_track(
                 unliked=True,
             )
         )
+    await invalidate_wave_cache(db, current_user.id)
     await db.commit()
 
     user_adapter = await get_user_adapter(db, current_user, service)
@@ -709,7 +724,27 @@ async def get_track(
 ) -> TrackRead:
     """Retrieve full track metadata and playback parameters by service and service ID."""
     user_adapter = await get_user_adapter(db, current_user, service)
-    track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+    try:
+        try:
+            track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+        except AdapterError as exc:
+            status_map = {
+                ErrorKind.RATE_LIMIT: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.QUOTA_EXCEEDED: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.AUTH_FAILED: status.HTTP_401_UNAUTHORIZED,
+                ErrorKind.TIMEOUT: status.HTTP_504_GATEWAY_TIMEOUT,
+            }
+            raise HTTPException(
+                status_code=status_map.get(exc.kind, status.HTTP_503_SERVICE_UNAVAILABLE),
+                detail=str(exc),
+            ) from exc
+    finally:
+        close_fn = getattr(user_adapter, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed to close user adapter: %s", exc)
     if not track_dto:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -744,7 +779,27 @@ async def get_playback_info(
 ) -> PlaybackInfo:
     """Retrieve playback parameters (iframe ref, SDK ref, direct audio url) for a track."""
     user_adapter = await get_user_adapter(db, current_user, service)
-    track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+    try:
+        try:
+            track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+        except AdapterError as exc:
+            status_map = {
+                ErrorKind.RATE_LIMIT: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.QUOTA_EXCEEDED: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.AUTH_FAILED: status.HTTP_401_UNAUTHORIZED,
+                ErrorKind.TIMEOUT: status.HTTP_504_GATEWAY_TIMEOUT,
+            }
+            raise HTTPException(
+                status_code=status_map.get(exc.kind, status.HTTP_503_SERVICE_UNAVAILABLE),
+                detail=str(exc),
+            ) from exc
+    finally:
+        close_fn = getattr(user_adapter, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed to close user adapter: %s", exc)
     if not track_dto:
         # Fallback ref based on known service format if track metadata cannot be resolved
         if service == Service.YOUTUBE:

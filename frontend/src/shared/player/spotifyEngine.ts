@@ -120,7 +120,13 @@ async function ensureSharedPlayer(initialVolume: number): Promise<{ player: Spot
                 }) as (payload: never) => void);
 
                 player.addListener("player_state_changed", ((state: SpotifyPlaybackState | null) => {
-                    activeHandlers?.onState(state);
+                    if (!activeHandlers) {
+                        if (state && !state.paused) {
+                            void player.pause().catch(() => {});
+                        }
+                        return;
+                    }
+                    activeHandlers.onState(state);
                 }) as (payload: never) => void);
 
                 const onSdkError = (fallback: string) => ((err: { message?: string }) => {
@@ -161,13 +167,19 @@ async function ensureSharedPlayer(initialVolume: number): Promise<{ player: Spot
     return { player: sharedPlayer!, deviceId };
 }
 
-async function waitForDeviceRegistered(deviceId: string, token: string, isCancelled: () => boolean): Promise<void> {
+async function waitForDeviceRegistered(
+    deviceId: string,
+    token: string,
+    isCancelled: () => boolean,
+    signal?: AbortSignal,
+): Promise<void> {
     for (let i = 0; i < 12; i++) {
         if (isCancelled()) {
             return;
         }
         const res = await fetch("https://api.spotify.com/v1/me/player/devices", {
             headers: { "Authorization": `Bearer ${token}` },
+            signal,
         }).catch(() => null);
         if (res?.ok) {
             const data = await res.json().catch(() => null);
@@ -197,6 +209,7 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
     let pendingStartMs = 0;
     let resolveAudioReady: (() => void) | null = null;
     let cmdQueue: Promise<void> = Promise.resolve();
+    const abortController = new AbortController();
 
     function enqueueCmd(fn: () => Promise<void> | undefined) {
         cmdQueue = cmdQueue.then(async () => {
@@ -271,7 +284,7 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
             }
 
             if (!isDeviceRegistered) {
-                await waitForDeviceRegistered(deviceId, token, () => isDestroyed);
+                await waitForDeviceRegistered(deviceId, token, () => isDestroyed, abortController.signal);
                 isDeviceRegistered = true;
             }
             if (isDestroyed || !deviceId) {
@@ -320,8 +333,21 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
                             "Content-Type": "application/json",
                         },
                         body: JSON.stringify(playBody),
+                        signal: abortController.signal,
                     },
-                );
+                ).catch((err) => {
+                    if (isDestroyed || (err instanceof DOMException && err.name === "AbortError")) {
+                        return null;
+                    }
+                    throw err;
+                });
+                if (isDestroyed || !res) {
+                    resolveAudioReady?.();
+                    if (isDestroyed) {
+                        void sharedPlayer?.pause().catch(() => {});
+                    }
+                    return;
+                }
                 if (res.status !== 404 || attempt === retryDelays.length) {
                     break;
                 }
@@ -329,6 +355,9 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
             }
             if (!res || isDestroyed) {
                 resolveAudioReady?.();
+                if (isDestroyed) {
+                    void sharedPlayer?.pause().catch(() => {});
+                }
                 return;
             }
             if (!res.ok) {
@@ -429,6 +458,7 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
         },
         destroy() {
             isDestroyed = true;
+            abortController.abort();
             clearInterval(timer);
             if (resolveAudioReady) {
                 resolveAudioReady();
@@ -437,8 +467,8 @@ export function createSpotifyEngine(events: EngineEvents): PlayerEngine {
             if (activeHandlers === handlers) {
                 activeHandlers = null;
             }
-            if (hasStartedTrack) {
-                void player?.pause().catch(() => {});
+            if (hasStartedTrack || isStarting) {
+                void (player ?? sharedPlayer)?.pause().catch(() => {});
             }
             player = null;
             deviceId = null;

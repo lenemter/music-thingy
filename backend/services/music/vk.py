@@ -412,3 +412,34 @@ class VkMusicAdapter(BaseMusicAdapter):
         except Exception as e:  # noqa: BLE001
             log.warning("Failed to sync VK like: %s", e)
             return False
+
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        if not service_id or limit <= 0:
+            return []
+        try:
+            with self._throttled(), _translate_errors():
+                songs = self._vk.get_recommendations(song_id=service_id, count=limit) or []
+        except AdapterError as e:
+            log.warning("VK get_recommendations(song_id=%s) failed: %s", service_id, e)
+            return []
+        return [t_dto for s in songs if (t_dto := _to_track(s, with_url=True)) is not None][:limit]
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        if limit <= 0:
+            return []
+        try:
+            with self._throttled(), _translate_errors():
+                songs = self._vk.get_recommendations(count=limit) or []
+                if not songs:
+                    songs = self._vk.get_popular(count=limit) or []
+        except AdapterError as e:
+            log.warning("VK get_personal_recommendations failed: %s", e)
+            return []
+        return [t_dto for s in songs if (t_dto := _to_track(s, with_url=True)) is not None][:limit]
