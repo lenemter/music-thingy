@@ -226,3 +226,124 @@ def test_wave_caching_dislike_invalidation_and_next(client: TestClient, monkeypa
     sim = client.get("/api/recommendations/similar/youtube/seed_vid", headers=headers)
     assert sim.status_code == 200
     assert len(sim.json()) == 3
+
+
+def test_like_invalidates_wave_cache(client: TestClient, monkeypatch):
+    headers = _auth_headers(client, "like_cache_user@example.com")
+
+    # Seed initial like so the first wave is non-empty and gets cached
+    init_like = client.put(
+        "/api/music/tracks/youtube/seed_init/like",
+        json={"title": "Init Seed", "artist": "Init Artist", "duration": 200},
+        headers=headers,
+    )
+    assert init_like.status_code in (200, 201), init_like.text
+
+    mock_similar = AsyncMock(
+        return_value=[_make_dto(Service.YOUTUBE, "rec_a", "Rec A", "Artist A")]
+    )
+    mock_search = AsyncMock(return_value=SearchResultDTO(query="q", tracks=()))
+    monkeypatch.setattr(aggregator, "get_similar_tracks", mock_similar)
+    monkeypatch.setattr(aggregator, "search", mock_search)
+
+    w1 = client.get("/api/recommendations/wave", headers=headers)
+    assert w1.status_code == 200
+    assert w1.json()["cached"] is False
+
+    w2 = client.get("/api/recommendations/wave", headers=headers)
+    assert w2.status_code == 200
+    assert w2.json()["cached"] is True
+
+    # Liking a track must invalidate the cached wave
+    like_res = client.put(
+        "/api/music/tracks/youtube/new_seed/like",
+        json={"title": "New Seed", "artist": "New Artist", "duration": 180},
+        headers=headers,
+    )
+    assert like_res.status_code in (200, 201), like_res.text
+
+    w3 = client.get("/api/recommendations/wave", headers=headers)
+    assert w3.status_code == 200
+    assert w3.json()["cached"] is False
+
+
+def test_spotify_adapter_recommendations(monkeypatch):
+    from services.music.spotify import SpotifyAdapter
+
+    adapter = SpotifyAdapter(token="test_tok")
+
+    def fake_request(method: str, path: str, **kwargs):
+        if path == "/tracks/sp_seed":
+            return {"id": "sp_seed", "artists": [{"id": "art_1", "name": "Daft Punk"}]}
+        if path == "/me/tracks":
+            return {
+                "items": [
+                    {"track": {"id": "sp_seed", "name": "One More Time", "artists": [{"id": "art_1", "name": "Daft Punk"}]}}
+                ]
+            }
+        if path == "/artists/art_1/top-tracks":
+            return {
+                "tracks": [
+                    {
+                        "id": "sp_seed",
+                        "name": "One More Time",
+                        "artists": [{"id": "art_1", "name": "Daft Punk"}],
+                        "duration_ms": 320000,
+                        "album": {"name": "Discovery", "images": []},
+                    },
+                    {
+                        "id": "sp_rec_1",
+                        "name": "Digital Love",
+                        "artists": [{"id": "art_1", "name": "Daft Punk"}],
+                        "duration_ms": 298000,
+                        "album": {"name": "Discovery", "images": []},
+                    },
+                ]
+            }
+        return {}
+
+    monkeypatch.setattr(adapter, "_request", fake_request)
+
+    similar = adapter.get_similar_tracks("sp_seed", limit=10)
+    assert len(similar) == 1
+    assert similar[0].service_id == "sp_rec_1"
+    assert similar[0].duration_ms == 298000
+
+    personal = adapter.get_personal_recommendations(limit=10)
+    assert len(personal) == 1
+    assert personal[0].service_id == "sp_rec_1"
+
+
+def test_rank_and_mix_penalizes_zero_duration_and_prefers_similar():
+    profile = UserTasteProfile(
+        user_id=1,
+        artist_weights={"daft punk": 4.0},
+    )
+    zero_dur_home = TrackRead(
+        id=1,
+        track_key="youtube:home_1",
+        service="youtube",
+        service_id="home_1",
+        title="Random Home Video",
+        artist="Unknown",
+        artists=["Unknown"],
+        source="YT",
+        sources=["YT"],
+        duration=0,
+        duration_ms=0,
+        liked=False,
+    )
+    similar_track = _make_track_read("youtube", "sim_1", "Aerodynamic", "Daft Punk")
+
+    res = rank_and_mix(
+        [
+            CandidateTrack(zero_dur_home, CandidateSource.PERSONAL_FEED),
+            CandidateTrack(similar_track, CandidateSource.SIMILAR_TRACK),
+        ],
+        profile,
+        seed="04.12.2026",
+        limit=1,
+        include_anchors=False,
+    )
+    assert len(res) == 1
+    assert res[0].service_id == "sim_1"

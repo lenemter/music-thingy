@@ -12,10 +12,10 @@ from services.recommendations.profile import (
 )
 
 SOURCE_WEIGHTS: dict[CandidateSource, float] = {
-    CandidateSource.SIMILAR_TRACK: 2.2,
-    CandidateSource.PERSONAL_FEED: 2.0,
-    CandidateSource.CO_OCCURRENCE: 1.8,
-    CandidateSource.ARTIST_SEARCH: 1.2,
+    CandidateSource.SIMILAR_TRACK: 2.5,
+    CandidateSource.CO_OCCURRENCE: 2.0,
+    CandidateSource.ARTIST_SEARCH: 1.7,
+    CandidateSource.PERSONAL_FEED: 1.3,
 }
 
 MAX_TRACKS_PER_ARTIST = 2
@@ -128,9 +128,15 @@ def rank_and_mix(
         )
         is_new = id_key not in profile.known_keys
         novelty_bonus = 1.5 if is_new else 0.3
+        duration_penalty = -0.8 if tr.duration <= 0 else 0.0
         base = SOURCE_WEIGHTS.get(cand.source, 1.0)
-        total = base + min(art_score, 8.0) * 0.4 + novelty_bonus + cand.extra_score + _seed_jitter(
-            seed, tr.track_key
+        total = (
+            base
+            + min(art_score, 8.0) * 0.45
+            + novelty_bonus
+            + duration_penalty
+            + cand.extra_score
+            + _seed_jitter(seed, tr.track_key)
         )
 
         prev = best_by_id.get(id_key)

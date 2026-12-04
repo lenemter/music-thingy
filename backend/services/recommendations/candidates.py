@@ -61,6 +61,11 @@ async def _load_user_adapters(
     return adapters
 
 
+def _active_external_services(user_adapters: dict[Service, BaseMusicAdapter]) -> list[Service]:
+    connected = [s for s in user_adapters if s != Service.LOCAL]
+    return connected or [Service.YOUTUBE]
+
+
 async def _expand_seed_track(
     seed: SeedTrack,
     user_adapters: dict[Service, BaseMusicAdapter],
@@ -68,6 +73,8 @@ async def _expand_seed_track(
     limit: int = 12,
 ) -> list[CandidateTrack]:
     """Expand a seed track via its native service or cross-service search fallback."""
+    active_services = _active_external_services(user_adapters)
+
     target_service = seed.service
     target_id = seed.service_id
 
@@ -77,7 +84,7 @@ async def _expand_seed_track(
             return []
         search_res = await aggregator.search(
             query=query,
-            services=[Service.YOUTUBE, Service.YANDEX],
+            services=active_services,
             types=frozenset({SearchType.TRACK}),
             limit_per_service=1,
             user_adapters=user_adapters or None,
@@ -88,13 +95,35 @@ async def _expand_seed_track(
         target_service = matched.service
         target_id = matched.service_id
 
-    adapter = user_adapters.get(target_service)
-    dtos = await aggregator.get_similar_tracks(
-        target_service,
-        target_id,
-        limit=limit,
-        adapter=adapter,
-    )
+    dtos: list[TrackDTO] = []
+    if target_service in active_services:
+        dtos = await aggregator.get_similar_tracks(
+            target_service,
+            target_id,
+            limit=limit,
+            adapter=user_adapters.get(target_service),
+        )
+
+    if not dtos and target_service != Service.LOCAL:
+        query = f"{seed.artist} {seed.title}".strip()
+        fallback_services = [s for s in active_services if s != target_service]
+        if query and fallback_services:
+            search_res = await aggregator.search(
+                query=query,
+                services=fallback_services,
+                types=frozenset({SearchType.TRACK}),
+                limit_per_service=1,
+                user_adapters=user_adapters or None,
+            )
+            if search_res.tracks:
+                matched = search_res.tracks[0]
+                if matched.service in active_services:
+                    dtos = await aggregator.get_similar_tracks(
+                        matched.service,
+                        matched.service_id,
+                        limit=limit,
+                        adapter=user_adapters.get(matched.service),
+                    )
     return [
         CandidateTrack(
             track=_dto_to_track_read(dto, liked_keys),
@@ -140,11 +169,13 @@ async def _fetch_artist_search_candidates(
     liked_keys: set[tuple[str, str]],
     limit_per_artist: int = 8,
 ) -> list[CandidateTrack]:
-    if not artists:
+    active_services = _active_external_services(user_adapters)
+    if not artists or not active_services:
         return []
     tasks = [
         aggregator.search(
             query=artist,
+            services=active_services,
             types=frozenset({SearchType.TRACK}),
             limit_per_service=limit_per_artist,
             user_adapters=user_adapters or None,

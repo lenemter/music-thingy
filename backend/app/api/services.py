@@ -39,6 +39,7 @@ from services.music.dto import (
     SERVICE_NAME_MAP,
     Service,
 )
+from services.recommendations.service import invalidate_wave_cache
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ async def _upsert_service_account(
         acc.is_active = is_active
 
     db.add(acc)
+    await invalidate_wave_cache(db, user_id)
     await db.commit()
     await db.refresh(acc)
     return acc
@@ -286,6 +288,7 @@ async def disconnect_service(
     acc = res.first()
     if acc:
         await db.delete(acc)
+        await invalidate_wave_cache(db, current_user.id or 0)
         await db.commit()
 
     code = SERVICE_CODE_MAP.get(service, service.upper()[:2])

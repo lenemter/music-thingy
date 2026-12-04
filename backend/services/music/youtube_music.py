@@ -488,20 +488,46 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
     ) -> list[TrackDTO]:
         if limit <= 0:
             return []
+        out: list[TrackDTO] = []
+        seen_ids: set[str] = set()
+
+        # Prefer personalized radio from user's YouTube liked songs (returns tracks with durations)
+        try:
+            with _translate_errors():
+                liked = self._yt.get_liked_songs(limit=5) or {}
+            liked_tracks = liked.get("tracks") or []
+            seed_ids = [
+                str(t["videoId"])
+                for t in liked_tracks
+                if isinstance(t, dict) and t.get("videoId")
+            ][:3]
+            seen_ids.update(seed_ids)
+            per_seed = max(6, (limit // len(seed_ids)) + 2) if seed_ids else 0
+            for vid in seed_ids:
+                for t_dto in self.get_similar_tracks(vid, limit=per_seed):
+                    if t_dto.service_id not in seen_ids:
+                        seen_ids.add(t_dto.service_id)
+                        out.append(t_dto)
+                        if len(out) >= limit:
+                            return out
+        except AdapterError as e:
+            log.debug("YouTube Music liked-based recommendations skipped: %s", e)
+
         try:
             with _translate_errors():
                 shelves = self._yt.get_home(limit=4) or []
         except AdapterError as e:
             log.warning("YouTube Music get_home failed: %s", e)
-            return []
-        out: list[TrackDTO] = []
+            return out
+
         for shelf in shelves:
             if not isinstance(shelf, dict):
                 continue
             for item in shelf.get("contents") or []:
                 if not isinstance(item, dict) or not item.get("videoId"):
                     continue
-                if (t_dto := _to_track(item)) is not None:
+                if (t_dto := _to_track(item)) is not None and t_dto.service_id not in seen_ids:
+                    seen_ids.add(t_dto.service_id)
                     out.append(t_dto)
                     if len(out) >= limit:
                         return out

@@ -147,7 +147,7 @@ export function usePlaylists(user: User | null, services: Service[], files: User
         return () => {
             isCancelled = true;
         };
-    }, [email, servicesReady]);
+    }, [email, servicesReady, onlineKey]);
 
     const refreshWave = useCallback(async (forceRefresh = true) => {
         if (!email) {
@@ -389,7 +389,7 @@ function buildWave(playlists: LibraryPlaylist[], recent: Track[], history: Track
 
     let description = "Поставьте лайки, соберите плейлист или загрузите свою музыку — волна дня соберётся из них.";
     if (tracks.length > 0) {
-        description = trackCount(tracks.length) + " из ваших лайков, плейлистов" + (fromHistory > 0 ? " и недавних прослушиваний" : "")
+        description = "Персональная волна из ваших лайков, плейлистов" + (fromHistory > 0 ? " и недавних прослушиваний" : "")
             + (names.length > 0 ? ". Источники: " + joinNames(names) : "")
             + ". Один поток — без переключения приложений.";
     }

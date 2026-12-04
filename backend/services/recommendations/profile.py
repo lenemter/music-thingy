@@ -9,7 +9,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.tracks import TrackRecord, build_tracks_from_records
 from app.models.history import UserListeningHistory
-from app.models.like import UserLike
+from app.models.like import UserLike, UserServiceFavorite
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
 from app.models.recommendation import UserTrackSignal
 from app.schemas.music import TrackRead
@@ -37,6 +37,15 @@ def split_artists(artist_display: str) -> list[str]:
 
 def _ensure_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
+def _parse_iso_datetime(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def _recency_decay(dt: datetime, now: datetime) -> float:
@@ -84,6 +93,18 @@ async def build_user_taste_profile(
     cooldown_cutoff = current_time - timedelta(hours=RECENT_COOLDOWN_HOURS)
 
     likes = list((await db.exec(select(UserLike).where(UserLike.user_id == user_id))).all())
+    service_favorites = list(
+        (
+            await db.exec(
+                select(UserServiceFavorite)
+                .where(
+                    UserServiceFavorite.user_id == user_id,
+                    UserServiceFavorite.unliked == False,
+                )
+                .order_by(UserServiceFavorite.position.asc())  # type: ignore[attr-defined]
+            )
+        ).all()
+    )
     history = list(
         (
             await db.exec(
@@ -144,6 +165,18 @@ async def build_user_taste_profile(
         _add_artist_weight(like_row.artist, w)
         _add_track_weight(like_row.service, like_row.service_id, like_row.title, like_row.artist, w)
 
+    for fav_row in service_favorites:
+        key = (fav_row.service.value, fav_row.service_id)
+        if key in profile.liked_keys:
+            continue
+        profile.liked_keys.add(key)
+        profile.known_keys.add(key)
+        added_dt = _parse_iso_datetime(fav_row.added_at)
+        decay = _recency_decay(added_dt, current_time) if added_dt else max(0.4, 0.9 - fav_row.position * 0.005)
+        w = WEIGHT_LIKE * decay
+        _add_artist_weight(fav_row.artist, w)
+        _add_track_weight(fav_row.service, fav_row.service_id, fav_row.title, fav_row.artist, w)
+
     for pl_row in playlist_tracks:
         key = (pl_row.service.value, pl_row.service_id)
         profile.known_keys.add(key)
@@ -183,7 +216,7 @@ async def build_user_taste_profile(
     # Build fallback pool from user's own non-disliked records (likes, playlists, history)
     fallback_records: list[TrackRecord] = []
     seen_fallback: set[tuple[str, str]] = set()
-    all_records: list[TrackRecord] = [*likes, *playlist_tracks, *history]
+    all_records: list[TrackRecord] = [*likes, *service_favorites, *playlist_tracks, *history]
     for rec in all_records:
         key = (rec.service.value, rec.service_id)
         if key in profile.disliked_keys or key in seen_fallback:

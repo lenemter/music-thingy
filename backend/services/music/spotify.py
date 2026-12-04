@@ -653,6 +653,83 @@ class SpotifyAdapter(BaseMusicAdapter):
         self._request(method, "/me/tracks", json_body={"ids": [service_id]})
         return True
 
+    def get_similar_tracks(
+        self,
+        service_id: str,
+        limit: int = 20,
+    ) -> list[TrackDTO]:
+        if not service_id or limit <= 0:
+            return []
+        try:
+            track_data = self._request("GET", f"/tracks/{service_id}") or {}
+        except AdapterError as exc:
+            log.warning("Spotify get_similar_tracks track lookup failed for %s: %s", service_id, exc)
+            return []
+
+        artists = [a for a in (track_data.get("artists") or []) if isinstance(a, dict)]
+        artist_ids = [str(a["id"]) for a in artists if a.get("id")]
+        out: list[TrackDTO] = []
+        seen_ids: set[str] = {service_id}
+
+        for aid in artist_ids[:2]:
+            try:
+                top_data = self._request("GET", f"/artists/{aid}/top-tracks", params={"market": "from_token"}) or {}
+            except AdapterError as exc:
+                log.debug("Spotify artist top-tracks failed for %s: %s", aid, exc)
+                continue
+            for item in top_data.get("tracks") or []:
+                if (dt := _to_track(item)) is not None and dt.service_id not in seen_ids:
+                    seen_ids.add(dt.service_id)
+                    out.append(dt)
+                    if len(out) >= limit:
+                        return out
+
+        return out
+
+    def get_personal_recommendations(
+        self,
+        limit: int = 30,
+    ) -> list[TrackDTO]:
+        if limit <= 0:
+            return []
+        try:
+            saved_data = self._request("GET", "/me/tracks", params={"offset": 0, "limit": 20}) or {}
+        except AdapterError as exc:
+            log.warning("Spotify get_personal_recommendations /me/tracks failed: %s", exc)
+            return []
+
+        seen_ids: set[str] = set()
+        artist_ids: list[str] = []
+        seen_artists: set[str] = set()
+        for entry in saved_data.get("items") or []:
+            track = entry.get("track") if isinstance(entry, dict) else None
+            if not isinstance(track, dict):
+                continue
+            if track.get("id"):
+                seen_ids.add(str(track["id"]))
+            for art in track.get("artists") or []:
+                if isinstance(art, dict) and art.get("id"):
+                    aid = str(art["id"])
+                    if aid not in seen_artists:
+                        seen_artists.add(aid)
+                        artist_ids.append(aid)
+
+        out: list[TrackDTO] = []
+        for aid in artist_ids[:5]:
+            try:
+                top_data = self._request("GET", f"/artists/{aid}/top-tracks", params={"market": "from_token"}) or {}
+            except AdapterError as exc:
+                log.debug("Spotify artist top-tracks failed for %s: %s", aid, exc)
+                continue
+            for item in top_data.get("tracks") or []:
+                if (dt := _to_track(item)) is not None and dt.service_id not in seen_ids:
+                    seen_ids.add(dt.service_id)
+                    out.append(dt)
+                    if len(out) >= limit:
+                        return out
+
+        return out
+
     @classmethod
     def create_from_credentials(
         cls,

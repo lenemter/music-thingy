@@ -4,7 +4,8 @@ import json
 import logging
 from datetime import UTC, datetime
 
-from sqlmodel import select
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import delete, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.core.tracks import resolve_track_snapshot
@@ -25,6 +26,11 @@ from services.recommendations.ranker import rank_and_mix
 logger = logging.getLogger(__name__)
 
 
+async def invalidate_wave_cache(db: AsyncSession, user_id: int) -> None:
+    """Remove cached daily wave for a user so the next request rebuilds it."""
+    await db.exec(delete(UserWaveCache).where(UserWaveCache.user_id == user_id))  # type: ignore[arg-type]
+
+
 def _wave_title_for_hour(hour: int) -> str:
     if 5 <= hour < 12:
         return "Утренний эфир"
@@ -40,7 +46,7 @@ def _build_wave_description(tracks: list[TrackRead]) -> str:
         return "Поставьте лайки, соберите плейлист или послушайте пару треков — ваша персональная волна соберётся автоматически."
     sources = list(dict.fromkeys(t.source for t in tracks if t.source))
     src_part = f" Источники: {', '.join(sources)}." if sources else ""
-    return f"Персональная волна из {len(tracks)} треков на основе ваших вкусов и похожей музыки.{src_part}"
+    return f"Персональная волна на основе ваших вкусов и похожей музыки.{src_part}"
 
 
 async def get_daily_wave(
@@ -163,6 +169,34 @@ async def get_next_wave_tracks(
     )
 
 
+def _apply_feedback_to_signal(
+    signal: UserTrackSignal,
+    req: RecommendationFeedbackRequest,
+    current_time: datetime,
+) -> None:
+    if req.title:
+        signal.title = req.title
+    if req.artist:
+        signal.artist = req.artist
+    signal.last_event_at = current_time
+
+    if req.listened_ms > 0:
+        signal.last_listened_ms = req.listened_ms
+    if req.duration_ms > 0:
+        signal.last_duration_ms = req.duration_ms
+
+    if req.action == FeedbackAction.PLAY_START:
+        signal.play_count += 1
+    elif req.action == FeedbackAction.PLAY_COMPLETE:
+        signal.complete_count += 1
+    elif req.action == FeedbackAction.SKIP:
+        signal.skip_count += 1
+    elif req.action == FeedbackAction.DISLIKE:
+        signal.disliked = True
+    elif req.action == FeedbackAction.UNDISLIKE:
+        signal.disliked = False
+
+
 async def record_feedback(
     db: AsyncSession,
     user: User,
@@ -181,6 +215,8 @@ async def record_feedback(
     )
     signal = (await db.exec(stmt)).first()
 
+    target_srv = req.service
+    target_sid = req.service_id
     if signal is None:
         ref = TrackRef(
             service=req.service,
@@ -188,46 +224,54 @@ async def record_feedback(
             title=req.title,
             artist=req.artist,
         )
-        srv, sid, title, artist, _, _ = await resolve_track_snapshot(db, user, ref)
-        signal = UserTrackSignal(
-            user_id=user.id,
-            service=srv,
-            service_id=sid,
-            title=title,
-            artist=artist,
-            last_event_at=current_time,
-        )
-    else:
-        if req.title:
-            signal.title = req.title
-        if req.artist:
-            signal.artist = req.artist
-        signal.last_event_at = current_time
+        target_srv, target_sid, title, artist, _, _ = await resolve_track_snapshot(db, user, ref)
+        # Re-check in case snapshot resolved to another key or was inserted concurrently
+        signal = (
+            await db.exec(
+                select(UserTrackSignal).where(
+                    UserTrackSignal.user_id == user.id,
+                    UserTrackSignal.service == target_srv,
+                    UserTrackSignal.service_id == target_sid,
+                )
+            )
+        ).first()
+        if signal is None:
+            signal = UserTrackSignal(
+                user_id=user.id,
+                service=target_srv,
+                service_id=target_sid,
+                title=title,
+                artist=artist,
+                last_event_at=current_time,
+            )
 
-    if req.listened_ms > 0:
-        signal.last_listened_ms = req.listened_ms
-    if req.duration_ms > 0:
-        signal.last_duration_ms = req.duration_ms
-
-    if req.action == FeedbackAction.PLAY_START:
-        signal.play_count += 1
-    elif req.action == FeedbackAction.PLAY_COMPLETE:
-        signal.complete_count += 1
-    elif req.action == FeedbackAction.SKIP:
-        signal.skip_count += 1
-    elif req.action == FeedbackAction.DISLIKE:
-        signal.disliked = True
-    elif req.action == FeedbackAction.UNDISLIKE:
-        signal.disliked = False
-
+    _apply_feedback_to_signal(signal, req, current_time)
     db.add(signal)
 
     if req.action == FeedbackAction.DISLIKE:
-        cache_stmt = select(UserWaveCache).where(UserWaveCache.user_id == user.id)
-        cached = (await db.exec(cache_stmt)).first()
-        if cached:
-            await db.delete(cached)
+        await invalidate_wave_cache(db, user.id)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = (
+            await db.exec(
+                select(UserTrackSignal).where(
+                    UserTrackSignal.user_id == user.id,
+                    UserTrackSignal.service == target_srv,
+                    UserTrackSignal.service_id == target_sid,
+                )
+            )
+        ).first()
+        if existing is None:
+            raise
+        _apply_feedback_to_signal(existing, req, current_time)
+        db.add(existing)
+        if req.action == FeedbackAction.DISLIKE:
+            await invalidate_wave_cache(db, user.id)
+        await db.commit()
+        signal = existing
+
     await db.refresh(signal)
     return signal

@@ -27,6 +27,7 @@ from app.core.tracks import (
 )
 from app.database import get_db
 from app.models.like import UserLike, UserServiceFavorite, UserServiceFavoriteSync
+from services.recommendations.service import invalidate_wave_cache
 from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
@@ -577,6 +578,7 @@ async def like_track(
             duration=duration,
         )
         db.add(like_entry)
+        await invalidate_wave_cache(db, current_user.id)
         await db.commit()
     else:
         title = existing.title
@@ -595,6 +597,7 @@ async def like_track(
     ).first()
     if svc_fav and svc_fav.unliked:
         svc_fav.unliked = False
+        await invalidate_wave_cache(db, current_user.id)
         await db.commit()
 
     synced = await _sync_track_like(user_adapter, service, service_id, liked=True)
@@ -682,6 +685,7 @@ async def unlike_track(
                 unliked=True,
             )
         )
+    await invalidate_wave_cache(db, current_user.id)
     await db.commit()
 
     user_adapter = await get_user_adapter(db, current_user, service)
