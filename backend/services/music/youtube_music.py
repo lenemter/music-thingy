@@ -423,6 +423,21 @@ class YouTubeMusicAdapter(BaseMusicAdapter):
             items = liked.get("tracks") or []
             return [t_dto for i in items if (t_dto := _to_track(i)) is not None][:limit]
 
+    def sync_user_favorites(
+        self,
+        known_latest_added_at: str | None = None,
+        known_total: int | None = None,
+        max_items: int = 500,
+    ) -> tuple[list[tuple[TrackDTO, str | None]], str | None, int | None, bool] | None:
+        if self._data_api is None:
+            return None
+        with _translate_errors():
+            return self._data_api.sync_liked_tracks(
+                known_latest_added_at=known_latest_added_at,
+                known_total=known_total,
+                max_items=max_items,
+            )
+
     def set_track_like(
         self,
         service_id: str,

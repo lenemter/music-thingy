@@ -1,7 +1,7 @@
 """add_recommendation_tables
 
 Revision ID: a1b2c3d4e5f6
-Revises: f497053be66f
+Revises: b8c9d0e1f2a3
 Create Date: 2026-12-02 20:23:30.000000
 
 """
@@ -13,7 +13,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "a1b2c3d4e5f6"
-down_revision: str | Sequence[str] | None = "f497053be66f"
+down_revision: str | Sequence[str] | None = "b8c9d0e1f2a3"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
