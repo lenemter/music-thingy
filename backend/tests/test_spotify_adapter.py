@@ -10,7 +10,12 @@ from fastapi.testclient import TestClient
 
 from services.music.base import AdapterError
 from services.music.dto import ErrorKind, PlaybackKind, SearchType, Service
-from services.music.spotify import SpotifyAdapter
+from services.music.spotify import _TRACK_CACHE, SpotifyAdapter
+
+
+@pytest.fixture(autouse=True)
+def _clear_spotify_track_cache():
+    _TRACK_CACHE.clear()
 
 
 def _mock_response(status_code: int, payload: dict | None = None) -> httpx.Response:
@@ -402,3 +407,39 @@ def test_spotify_oauth_exchange_and_token_endpoint(client: TestClient):
     tok_resp = client.get("/api/services/spotify/token", headers=headers)
     assert tok_resp.status_code == 200
     assert tok_resp.json()["access_token"] == "sp_acc"
+
+
+def test_spotify_adapter_get_track_uses_ttl_cache():
+    from services.music import spotify as sp_mod
+
+    sp_mod._TRACK_CACHE.clear()
+    client = MagicMock(spec=httpx.Client)
+    client.request.return_value = _mock_response(
+        200,
+        {
+            "id": "cached_tr1",
+            "name": "Cached Track",
+            "artists": [{"id": "a1", "name": "Artist"}],
+            "duration_ms": 200000,
+        },
+    )
+    adapter = SpotifyAdapter(token="tok", client=client)
+
+    t1 = adapter.get_track("cached_tr1")
+    t2 = adapter.get_track("cached_tr1")
+    assert t1 is not None and t2 is not None
+    assert t1.service_id == "cached_tr1"
+    assert client.request.call_count == 1
+
+
+def test_get_track_endpoint_maps_adapter_rate_limit_to_429(client: TestClient, monkeypatch):
+    from services.music.aggregator import aggregator
+
+    monkeypatch.setattr(
+        aggregator,
+        "get_track",
+        AsyncMock(side_effect=AdapterError(ErrorKind.RATE_LIMIT, "Превышен лимит запросов к Spotify", 429)),
+    )
+    resp = client.get("/api/music/tracks/spotify/some_id")
+    assert resp.status_code == 429
+    assert "лимит" in resp.json()["detail"].lower()

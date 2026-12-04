@@ -4,11 +4,17 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.core.tracks import TrackRecord, build_tracks_from_records, get_user_adapter
+from app.core.tracks import (
+    TrackRecord,
+    build_tracks_from_records,
+    get_user_adapter,
+    persist_refreshed_adapter,
+)
 from app.models.like import UserLike
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
 from app.models.service_account import UserServiceAccount
@@ -104,7 +110,14 @@ async def _expand_seed_track(
             adapter=user_adapters.get(target_service),
         )
 
-    if not dtos and target_service != Service.LOCAL:
+    unique_artists = {
+        a.casefold().strip()
+        for d in dtos
+        for a in (d.artists or ())
+        if a and a.strip()
+    }
+    needs_cross_service = (not dtos) or (len(unique_artists) < 2)
+    if needs_cross_service and target_service != Service.LOCAL:
         query = f"{seed.artist} {seed.title}".strip()
         fallback_services = [s for s in active_services if s != target_service]
         if query and fallback_services:
@@ -118,12 +131,15 @@ async def _expand_seed_track(
             if search_res.tracks:
                 matched = search_res.tracks[0]
                 if matched.service in active_services:
-                    dtos = await aggregator.get_similar_tracks(
+                    extra_dtos = await aggregator.get_similar_tracks(
                         matched.service,
                         matched.service_id,
                         limit=limit,
                         adapter=user_adapters.get(matched.service),
                     )
+                    if extra_dtos:
+                        seen = {(d.service, d.service_id) for d in dtos}
+                        dtos.extend(d for d in extra_dtos if (d.service, d.service_id) not in seen)
     return [
         CandidateTrack(
             track=_dto_to_track_read(dto, liked_keys),
@@ -201,20 +217,24 @@ async def _fetch_artist_search_candidates(
 async def _fetch_co_occurrence_candidates(
     db: AsyncSession,
     profile: UserTasteProfile,
+    *,
+    allowed_services: set[Service] | None = None,
     limit: int = 30,
 ) -> list[CandidateTrack]:
     """Find tracks from other users who share likes/playlist items with the current user."""
     if not profile.known_keys:
         return []
 
-    known_sids = list({sid for _, sid in profile.known_keys})[:50]
+    seed_sids = [s.service_id for s in profile.seed_tracks if s.service_id]
+    other_sids = [sid for _, sid in profile.known_keys if sid not in seed_sids]
+    known_sids = (seed_sids + other_sids)[:50]
     if not known_sids:
         return []
 
     peer_likes = list(
         (
             await db.exec(
-                select(UserLike.user_id)
+                select(UserLike.user_id, UserLike.service, UserLike.service_id)
                 .where(
                     UserLike.user_id != profile.user_id,
                     col(UserLike.service_id).in_(known_sids),
@@ -224,8 +244,9 @@ async def _fetch_co_occurrence_candidates(
         ).all()
     )
     peer_counts: dict[int, int] = {}
-    for uid in peer_likes:
-        peer_counts[uid] = peer_counts.get(uid, 0) + 1
+    for uid, srv, sid in peer_likes:
+        if (srv.value, sid) in profile.known_keys:
+            peer_counts[uid] = peer_counts.get(uid, 0) + 1
 
     # Require at least 2 overlapping tracks when possible, else take top peers
     strong_peers = [uid for uid, cnt in peer_counts.items() if cnt >= 2]
@@ -259,6 +280,8 @@ async def _fetch_co_occurrence_candidates(
     overlap_scores: dict[tuple[str, str], float] = {}
     peer_records: list[TrackRecord] = [*candidate_likes, *candidate_pl]
     for row in peer_records:
+        if allowed_services is not None and row.service not in allowed_services:
+            continue
         key = (row.service.value, row.service_id)
         if key in profile.known_keys or key in profile.disliked_keys:
             continue
@@ -286,23 +309,49 @@ async def gather_candidates(
     profile: UserTasteProfile,
     *,
     explicit_seed: SeedTrack | None = None,
+    compact_next: bool = False,
 ) -> list[CandidateTrack]:
     """Gather recommendation candidates from external services and local co-occurrence."""
     user_adapters = await _load_user_adapters(db, user)
+    try:
+        if compact_next and explicit_seed is not None:
+            extra_seeds = [
+                s
+                for s in profile.seed_tracks
+                if (s.service, s.service_id) != (explicit_seed.service, explicit_seed.service_id)
+            ][:2]
+            seeds = [explicit_seed, *extra_seeds]
+            tasks: list[Any] = [
+                _expand_seed_track(seed, user_adapters, profile.liked_keys, limit=12)
+                for seed in seeds
+            ]
+        else:
+            seeds = [explicit_seed] if explicit_seed is not None else profile.seed_tracks[:3]
+            seed_tasks = [
+                _expand_seed_track(seed, user_adapters, profile.liked_keys, limit=12)
+                for seed in seeds
+            ]
+            top_artists = profile.top_artists(limit=2)
+            tasks = [
+                _fetch_personal_feeds(user_adapters, profile.liked_keys, limit_per_service=20),
+                _fetch_artist_search_candidates(top_artists, user_adapters, profile.liked_keys, limit_per_artist=8),
+                *seed_tasks,
+            ]
 
-    seeds = [explicit_seed] if explicit_seed is not None else profile.seed_tracks[:5]
-    seed_tasks = [
-        _expand_seed_track(seed, user_adapters, profile.liked_keys, limit=12)
-        for seed in seeds
-    ]
-
-    top_artists = profile.top_artists(limit=3)
-    all_results = await asyncio.gather(
-        _fetch_personal_feeds(user_adapters, profile.liked_keys, limit_per_service=20),
-        _fetch_artist_search_candidates(top_artists, user_adapters, profile.liked_keys, limit_per_artist=8),
-        *seed_tasks,
-        return_exceptions=True,
-    )
+        all_results = await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for srv, adapter in user_adapters.items():
+            if user.id is not None:
+                try:
+                    await persist_refreshed_adapter(db, user.id, srv, adapter)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Failed to persist refreshed credentials for %s: %s", srv.value, exc)
+            close_fn = getattr(adapter, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Failed to close adapter: %s", exc)
 
     candidates: list[CandidateTrack] = []
     for res in all_results:
@@ -311,6 +360,12 @@ async def gather_candidates(
             continue
         candidates.extend(res)
 
-    co_occ = await _fetch_co_occurrence_candidates(db, profile, limit=30)
+    allowed_services = set(_active_external_services(user_adapters)) | {Service.LOCAL}
+    co_occ = await _fetch_co_occurrence_candidates(
+        db,
+        profile,
+        allowed_services=allowed_services,
+        limit=30,
+    )
     candidates.extend(co_occ)
     return candidates

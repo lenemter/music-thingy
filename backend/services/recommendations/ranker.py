@@ -108,16 +108,23 @@ def rank_and_mix(
     excluded = exclude_keys or set()
     best_by_id: dict[tuple[str, str], _ScoredTrack] = {}
     seen_content: dict[tuple[str, str], tuple[str, str]] = {}
+    liked_content: set[tuple[str, str]] = {
+        _content_key(tr)
+        for tr in profile.fallback_pool
+        if (tr.service, tr.service_id) in profile.liked_keys
+    }
 
     for cand in candidates:
         tr = cand.track
         id_key = (tr.service, tr.service_id)
         if id_key in profile.disliked_keys or id_key in excluded:
             continue
-        if id_key in profile.recent_keys:
+        if id_key in profile.recent_keys or id_key in profile.liked_keys:
             continue
 
         c_key = _content_key(tr)
+        if c_key[0] and c_key[1] and c_key in liked_content:
+            continue
         if c_key in seen_content and seen_content[c_key] != id_key:
             # Already have this song from another service
             continue
@@ -127,12 +134,12 @@ def rank_and_mix(
             for a in split_artists(tr.artist)
         )
         is_new = id_key not in profile.known_keys
-        novelty_bonus = 1.5 if is_new else 0.3
+        novelty_bonus = 2.0 if is_new else 0.2
         duration_penalty = -0.8 if tr.duration <= 0 else 0.0
         base = SOURCE_WEIGHTS.get(cand.source, 1.0)
         total = (
             base
-            + min(art_score, 8.0) * 0.45
+            + min(art_score, 5.0) * 0.35
             + novelty_bonus
             + duration_penalty
             + cand.extra_score

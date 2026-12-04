@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from typing import Any, ClassVar
 
@@ -26,8 +27,33 @@ log = logging.getLogger(__name__)
 _API_BASE = "https://api.spotify.com/v1"
 _TOKEN_URL = "https://accounts.spotify.com/api/token"
 _ALBUM_CACHE_TTL = 600.0
+_RECOMMENDATION_CACHE_TTL = 900.0
 _ALBUM_CACHE: dict[str, tuple[float, AlbumDTO]] = {}
+_TRACK_CACHE: dict[str, tuple[float, TrackDTO]] = {}
 _PLAYLIST_SNAPSHOT_CACHE: dict[str, tuple[str, PlaylistDTO]] = {}
+_ARTIST_TOP_TRACKS_CACHE: dict[str, tuple[float, list[TrackDTO]]] = {}
+_ARTIST_GENRES_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
+_ARTIST_ALBUMS_TRACKS_CACHE: dict[str, tuple[float, list[TrackDTO]]] = {}
+_GENRE_TRACKS_CACHE: dict[str, tuple[float, list[TrackDTO]]] = {}
+_SEARCH_TRACKS_CACHE: dict[str, tuple[float, list[TrackDTO]]] = {}
+_TRACK_ARTISTS_CACHE: dict[str, tuple[float, tuple[str, tuple[tuple[str, str], ...]]]] = {}
+
+
+def _ttl_cache_get(cache: dict[str, tuple[float, Any]], key: str, ttl: float) -> Any | None:
+    entry = cache.get(key)
+    if not entry:
+        return None
+    ts, value = entry
+    if (time.monotonic() - ts) >= ttl:
+        cache.pop(key, None)
+        return None
+    return value
+
+
+def _ttl_cache_set(cache: dict[str, tuple[float, Any]], key: str, value: Any, max_size: int = 200) -> None:
+    if len(cache) > max_size:
+        cache.clear()
+    cache[key] = (time.monotonic(), value)
 
 
 def _parse_retry_after(resp: httpx.Response) -> int | None:
@@ -208,8 +234,17 @@ class SpotifyAdapter(BaseMusicAdapter):
         self._client_id = client_id
         self._client_secret = client_secret
         self._expires_at = expires_at
+        self._credentials_refreshed = False
+        self._refresh_lock = threading.Lock()
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=10.0)
+
+    def pop_refreshed_credentials(self) -> tuple[str, str | None, float | None] | None:
+        """Return `(access_token, refresh_token, expires_at)` if tokens were refreshed since last check."""
+        if not self._credentials_refreshed or not self._token:
+            return None
+        self._credentials_refreshed = False
+        return (self._token, self._refresh_token, self._expires_at)
 
     def close(self) -> None:
         if self._owns_client:
@@ -219,36 +254,40 @@ class SpotifyAdapter(BaseMusicAdapter):
         return bool(self._refresh_token and self._client_id)
 
     def _refresh_access_token(self) -> None:
-        if not self._can_refresh():
-            raise AdapterError(ErrorKind.AUTH_FAILED, "Требуется повторная авторизация в Spotify", 401)
-        data: dict[str, str] = {
-            "grant_type": "refresh_token",
-            "refresh_token": str(self._refresh_token),
-            "client_id": str(self._client_id),
-        }
-        if self._client_secret:
-            data["client_secret"] = self._client_secret
-        try:
-            resp = self._client.post(_TOKEN_URL, data=data)
-        except httpx.TimeoutException as exc:
-            raise AdapterError(ErrorKind.TIMEOUT, "Таймаут обновления токена Spotify") from exc
-        except httpx.RequestError as exc:
-            raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка сети Spotify: {exc}") from exc
+        with self._refresh_lock:
+            if self._token and self._expires_at is not None and time.time() < self._expires_at - 30:
+                return
+            if not self._can_refresh():
+                raise AdapterError(ErrorKind.AUTH_FAILED, "Требуется повторная авторизация в Spotify", 401)
+            data: dict[str, str] = {
+                "grant_type": "refresh_token",
+                "refresh_token": str(self._refresh_token),
+                "client_id": str(self._client_id),
+            }
+            if self._client_secret:
+                data["client_secret"] = self._client_secret
+            try:
+                resp = self._client.post(_TOKEN_URL, data=data)
+            except httpx.TimeoutException as exc:
+                raise AdapterError(ErrorKind.TIMEOUT, "Таймаут обновления токена Spotify") from exc
+            except httpx.RequestError as exc:
+                raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка сети Spotify: {exc}") from exc
 
-        if resp.status_code in (400, 401, 403):
-            raise AdapterError(ErrorKind.AUTH_FAILED, "Сессия Spotify истекла — перепривяжите аккаунт", resp.status_code)
-        if resp.status_code >= 400:
-            raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка Spotify ({resp.status_code})", resp.status_code)
+            if resp.status_code in (400, 401, 403):
+                raise AdapterError(ErrorKind.AUTH_FAILED, "Сессия Spotify истекла — перепривяжите аккаунт", resp.status_code)
+            if resp.status_code >= 400:
+                raise AdapterError(ErrorKind.UNAVAILABLE, f"Ошибка Spotify ({resp.status_code})", resp.status_code)
 
-        payload = resp.json()
-        new_token = payload.get("access_token")
-        if not new_token:
-            raise AdapterError(ErrorKind.AUTH_FAILED, "Spotify не вернул access_token")
-        self._token = str(new_token)
-        if payload.get("refresh_token"):
-            self._refresh_token = str(payload["refresh_token"])
-        if payload.get("expires_in"):
-            self._expires_at = time.time() + int(payload["expires_in"])
+            payload = resp.json()
+            new_token = payload.get("access_token")
+            if not new_token:
+                raise AdapterError(ErrorKind.AUTH_FAILED, "Spotify не вернул access_token")
+            self._token = str(new_token)
+            if payload.get("refresh_token"):
+                self._refresh_token = str(payload["refresh_token"])
+            if payload.get("expires_in"):
+                self._expires_at = time.time() + int(payload["expires_in"])
+            self._credentials_refreshed = True
 
     def _request(
         self,
@@ -423,8 +462,14 @@ class SpotifyAdapter(BaseMusicAdapter):
         )
 
     def get_track(self, service_id: str) -> TrackDTO | None:
+        cached = _ttl_cache_get(_TRACK_CACHE, service_id, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return cached
         data = self._request("GET", f"/tracks/{service_id}", allow_404=True)
-        return _to_track(data)
+        track = _to_track(data)
+        if track is not None:
+            _ttl_cache_set(_TRACK_CACHE, service_id, track)
+        return track
 
     def get_artist(self, service_id: str) -> ArtistDTO | None:
         data = self._request("GET", f"/artists/{service_id}", allow_404=True)
@@ -653,6 +698,170 @@ class SpotifyAdapter(BaseMusicAdapter):
         self._request(method, "/me/tracks", json_body={"ids": [service_id]})
         return True
 
+    def _get_track_info(self, service_id: str) -> tuple[str, tuple[tuple[str, str], ...]] | None:
+        cached = _ttl_cache_get(_TRACK_ARTISTS_CACHE, service_id, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return cached
+        try:
+            track_data = self._request("GET", f"/tracks/{service_id}") or {}
+        except AdapterError as exc:
+            log.warning("Spotify track lookup failed for %s: %s", service_id, exc)
+            return None
+        title = str(track_data.get("name") or "")
+        artists = tuple(
+            (str(a["id"]), str(a.get("name") or ""))
+            for a in (track_data.get("artists") or [])
+            if isinstance(a, dict) and a.get("id")
+        )
+        info = (title, artists)
+        _ttl_cache_set(_TRACK_ARTISTS_CACHE, service_id, info)
+        return info
+
+    def _get_artist_top_tracks(self, artist_id: str) -> list[TrackDTO]:
+        cached = _ttl_cache_get(_ARTIST_TOP_TRACKS_CACHE, artist_id, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return list(cached)
+        try:
+            top_data = self._request("GET", f"/artists/{artist_id}/top-tracks", params={"market": "from_token"}) or {}
+        except AdapterError as exc:
+            log.debug("Spotify artist top-tracks failed for %s: %s", artist_id, exc)
+            return []
+        tracks = [dt for item in (top_data.get("tracks") or []) if (dt := _to_track(item)) is not None]
+        _ttl_cache_set(_ARTIST_TOP_TRACKS_CACHE, artist_id, tracks)
+        return list(tracks)
+
+    def _get_artist_genres(self, artist_id: str) -> tuple[str, ...]:
+        cached = _ttl_cache_get(_ARTIST_GENRES_CACHE, artist_id, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return cached
+        try:
+            data = self._request("GET", f"/artists/{artist_id}", allow_404=True) or {}
+        except AdapterError as exc:
+            log.debug("Spotify artist lookup failed for %s: %s", artist_id, exc)
+            return ()
+        genres = tuple(str(g).strip() for g in (data.get("genres") or []) if g and str(g).strip())
+        _ttl_cache_set(_ARTIST_GENRES_CACHE, artist_id, genres)
+        return genres
+
+    def _search_tracks_by_genre(self, genre: str, *, limit: int = 10) -> list[TrackDTO]:
+        key = genre.casefold().strip()
+        if not key:
+            return []
+        cached = _ttl_cache_get(_GENRE_TRACKS_CACHE, key, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return list(cached)[:limit]
+        try:
+            data = self._request(
+                "GET",
+                "/search",
+                params={"q": f'genre:"{genre}"', "type": "track", "limit": min(10, max(1, limit))},
+            ) or {}
+        except AdapterError as exc:
+            log.debug("Spotify genre search failed for %s: %s", genre, exc)
+            return []
+        tracks = [
+            dt
+            for item in (data.get("tracks") or {}).get("items") or []
+            if (dt := _to_track(item)) is not None
+        ]
+        _ttl_cache_set(_GENRE_TRACKS_CACHE, key, tracks)
+        return list(tracks)[:limit]
+
+    def _search_tracks_cached(self, query: str, *, offset: int = 0, limit: int = 10) -> list[TrackDTO]:
+        q_clean = query.strip()
+        if not q_clean:
+            return []
+        cache_key = f"{q_clean.casefold()}::{offset}"
+        cached = _ttl_cache_get(_SEARCH_TRACKS_CACHE, cache_key, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return list(cached)[:limit]
+        try:
+            data = self._request(
+                "GET",
+                "/search",
+                params={"q": q_clean, "type": "track", "limit": min(10, max(1, limit)), "offset": offset},
+            ) or {}
+        except AdapterError as exc:
+            log.debug("Spotify track search failed for %s: %s", q_clean, exc)
+            return []
+        tracks = [
+            dt
+            for item in (data.get("tracks") or {}).get("items") or []
+            if (dt := _to_track(item)) is not None
+        ]
+        _ttl_cache_set(_SEARCH_TRACKS_CACHE, cache_key, tracks)
+        return list(tracks)[:limit]
+
+    def _get_artist_album_tracks(self, artist_id: str, *, limit: int = 12) -> list[TrackDTO]:
+        cached = _ttl_cache_get(_ARTIST_ALBUMS_TRACKS_CACHE, artist_id, _RECOMMENDATION_CACHE_TTL)
+        if cached is not None:
+            return list(cached)[:limit]
+        try:
+            data = self._request(
+                "GET",
+                f"/artists/{artist_id}/albums",
+                params={"include_groups": "appears_on,album,single", "limit": 6},
+                allow_404=True,
+            ) or {}
+        except AdapterError as exc:
+            log.debug("Spotify artist albums failed for %s: %s", artist_id, exc)
+            return []
+
+        raw_albums = [a for a in (data.get("items") or []) if isinstance(a, dict) and a.get("id")]
+        # Prefer appears_on / remix / compilation albums first to surface collaborators & new artists
+        raw_albums.sort(
+            key=lambda a: (
+                0 if a.get("album_group") == "appears_on" else (1 if "remix" in str(a.get("name") or "").lower() else 2)
+            )
+        )
+
+        tracks: list[TrackDTO] = []
+        for alb in raw_albums[:2]:
+            alb_id = str(alb["id"])
+            try:
+                tr_data = self._request(
+                    "GET",
+                    f"/albums/{alb_id}/tracks",
+                    params={"limit": 15},
+                    allow_404=True,
+                ) or {}
+            except AdapterError as exc:
+                log.debug("Spotify album tracks failed for %s: %s", alb_id, exc)
+                continue
+            for item in tr_data.get("items") or []:
+                if (dt := _to_track(item, album_override=alb)) is not None:
+                    tracks.append(dt)
+                    if len(tracks) >= limit:
+                        break
+            if len(tracks) >= limit:
+                break
+
+        _ttl_cache_set(_ARTIST_ALBUMS_TRACKS_CACHE, artist_id, tracks)
+        return list(tracks)[:limit]
+
+    @staticmethod
+    def _append_unique_tracks(
+        out: list[TrackDTO],
+        candidates: list[TrackDTO],
+        seen_ids: set[str],
+        *,
+        limit: int,
+        exclude_artist_ids: set[str] | None = None,
+        max_added: int | None = None,
+    ) -> int:
+        added = 0
+        for dt in candidates:
+            if len(out) >= limit or (max_added is not None and added >= max_added):
+                break
+            if dt.service_id in seen_ids:
+                continue
+            if exclude_artist_ids and any(aid in exclude_artist_ids for aid in dt.artist_ids):
+                continue
+            seen_ids.add(dt.service_id)
+            out.append(dt)
+            added += 1
+        return added
+
     def get_similar_tracks(
         self,
         service_id: str,
@@ -660,29 +869,72 @@ class SpotifyAdapter(BaseMusicAdapter):
     ) -> list[TrackDTO]:
         if not service_id or limit <= 0:
             return []
-        try:
-            track_data = self._request("GET", f"/tracks/{service_id}") or {}
-        except AdapterError as exc:
-            log.warning("Spotify get_similar_tracks track lookup failed for %s: %s", service_id, exc)
+        info = self._get_track_info(service_id)
+        if info is None:
             return []
 
-        artists = [a for a in (track_data.get("artists") or []) if isinstance(a, dict)]
-        artist_ids = [str(a["id"]) for a in artists if a.get("id")]
+        _, track_artists = info
+        artist_ids = [aid for aid, _ in track_artists]
+        artist_names = [name for _, name in track_artists if name]
+        seed_artist_ids = set(artist_ids)
+
         out: list[TrackDTO] = []
         seen_ids: set[str] = {service_id}
 
-        for aid in artist_ids[:2]:
-            try:
-                top_data = self._request("GET", f"/artists/{aid}/top-tracks", params={"market": "from_token"}) or {}
-            except AdapterError as exc:
-                log.debug("Spotify artist top-tracks failed for %s: %s", aid, exc)
-                continue
-            for item in top_data.get("tracks") or []:
-                if (dt := _to_track(item)) is not None and dt.service_id not in seen_ids:
-                    seen_ids.add(dt.service_id)
-                    out.append(dt)
-                    if len(out) >= limit:
-                        return out
+        # 1. Discover new artists via primary genre (if available in Spotify API)
+        for aid in artist_ids[:1]:
+            genres = self._get_artist_genres(aid)
+            if genres:
+                genre_tracks = self._search_tracks_by_genre(genres[0], limit=min(10, limit))
+                self._append_unique_tracks(
+                    out,
+                    genre_tracks,
+                    seen_ids,
+                    limit=limit,
+                    exclude_artist_ids=seed_artist_ids,
+                )
+
+        # 2. Discover collaborators, remixes, and album cuts via /artists/{id}/albums -> /albums/{id}/tracks
+        for aid in artist_ids[:1]:
+            if len(out) >= limit:
+                break
+            album_tracks = self._get_artist_album_tracks(aid, limit=min(12, limit))
+            # Prefer tracks by other artists first, then other tracks by the seed artist
+            self._append_unique_tracks(
+                out,
+                album_tracks,
+                seen_ids,
+                limit=limit,
+                exclude_artist_ids=seed_artist_ids,
+            )
+            self._append_unique_tracks(
+                out,
+                album_tracks,
+                seen_ids,
+                limit=limit,
+                max_added=4,
+            )
+
+        # 3. Search deeper cuts / remixes / features via /search (offset=10 skips most-liked hits)
+        if len(out) < min(limit, 8) and artist_names:
+            search_tracks = self._search_tracks_cached(artist_names[0], offset=10, limit=10)
+            self._append_unique_tracks(
+                out,
+                search_tracks,
+                seen_ids,
+                limit=limit,
+            )
+
+        # 4. Fallback to top-tracks (if permitted by Spotify app quota mode)
+        if not out:
+            for aid in artist_ids[:1]:
+                top_tracks = self._get_artist_top_tracks(aid)
+                self._append_unique_tracks(
+                    out,
+                    top_tracks,
+                    seen_ids,
+                    limit=limit,
+                )
 
         return out
 
@@ -700,6 +952,7 @@ class SpotifyAdapter(BaseMusicAdapter):
 
         seen_ids: set[str] = set()
         artist_ids: list[str] = []
+        artist_names: list[str] = []
         seen_artists: set[str] = set()
         for entry in saved_data.get("items") or []:
             track = entry.get("track") if isinstance(entry, dict) else None
@@ -713,20 +966,75 @@ class SpotifyAdapter(BaseMusicAdapter):
                     if aid not in seen_artists:
                         seen_artists.add(aid)
                         artist_ids.append(aid)
+                        if art.get("name"):
+                            artist_names.append(str(art["name"]))
 
+        seed_artist_ids = set(artist_ids)
         out: list[TrackDTO] = []
-        for aid in artist_ids[:5]:
-            try:
-                top_data = self._request("GET", f"/artists/{aid}/top-tracks", params={"market": "from_token"}) or {}
-            except AdapterError as exc:
-                log.debug("Spotify artist top-tracks failed for %s: %s", aid, exc)
+
+        # 1. Discover new artists via genre (if available in Spotify API)
+        for aid in artist_ids[:2]:
+            genres = self._get_artist_genres(aid)
+            if not genres:
                 continue
-            for item in top_data.get("tracks") or []:
-                if (dt := _to_track(item)) is not None and dt.service_id not in seen_ids:
-                    seen_ids.add(dt.service_id)
-                    out.append(dt)
-                    if len(out) >= limit:
-                        return out
+            genre_tracks = self._search_tracks_by_genre(genres[0], limit=10)
+            self._append_unique_tracks(
+                out,
+                genre_tracks,
+                seen_ids,
+                limit=limit,
+                exclude_artist_ids=seed_artist_ids,
+            )
+            if len(out) >= min(limit, 8):
+                break
+
+        # 2. Discover tracks from artist albums & appears_on compilations (works in Dev Mode)
+        for aid in artist_ids[:3]:
+            if len(out) >= limit:
+                break
+            album_tracks = self._get_artist_album_tracks(aid, limit=10)
+            self._append_unique_tracks(
+                out,
+                album_tracks,
+                seen_ids,
+                limit=limit,
+                exclude_artist_ids=seed_artist_ids,
+            )
+            self._append_unique_tracks(
+                out,
+                album_tracks,
+                seen_ids,
+                limit=limit,
+                max_added=3,
+            )
+
+        # 3. Search deeper cuts / remixes via /search with offset=10
+        for name in artist_names[:2]:
+            if len(out) >= limit:
+                break
+            search_tracks = self._search_tracks_cached(name, offset=10, limit=10)
+            self._append_unique_tracks(
+                out,
+                search_tracks,
+                seen_ids,
+                limit=limit,
+                max_added=4,
+            )
+
+        # 4. Fallback to top tracks only if discovery returned few/no tracks
+        if len(out) < min(limit, 5):
+            per_artist_cap = 1 if out else limit
+            for aid in artist_ids[:3]:
+                if len(out) >= limit:
+                    break
+                top_tracks = self._get_artist_top_tracks(aid)
+                self._append_unique_tracks(
+                    out,
+                    top_tracks,
+                    seen_ids,
+                    limit=limit,
+                    max_added=per_artist_cap,
+                )
 
         return out
 

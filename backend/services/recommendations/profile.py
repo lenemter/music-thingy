@@ -12,6 +12,7 @@ from app.models.history import UserListeningHistory
 from app.models.like import UserLike, UserServiceFavorite
 from app.models.playlist import UserPlaylist, UserPlaylistTrack
 from app.models.recommendation import UserTrackSignal
+from app.models.service_account import UserServiceAccount
 from app.schemas.music import TrackRead
 from services.music.dto import Service
 
@@ -92,7 +93,7 @@ async def build_user_taste_profile(
     current_time = now or datetime.now(UTC)
     cooldown_cutoff = current_time - timedelta(hours=RECENT_COOLDOWN_HOURS)
 
-    likes = list((await db.exec(select(UserLike).where(UserLike.user_id == user_id))).all())
+    likes = list((await db.exec(select(UserLike).where(UserLike.user_id == user_id).limit(500))).all())
     service_favorites = list(
         (
             await db.exec(
@@ -102,6 +103,7 @@ async def build_user_taste_profile(
                     UserServiceFavorite.unliked == False,
                 )
                 .order_by(UserServiceFavorite.position.asc())  # type: ignore[attr-defined]
+                .limit(300)
             )
         ).all()
     )
@@ -111,6 +113,7 @@ async def build_user_taste_profile(
                 select(UserListeningHistory)
                 .where(UserListeningHistory.user_id == user_id)
                 .order_by(UserListeningHistory.played_at.desc())  # type: ignore[attr-defined]
+                .limit(500)
             )
         ).all()
     )
@@ -120,11 +123,12 @@ async def build_user_taste_profile(
                 select(UserPlaylistTrack)
                 .join(UserPlaylist, UserPlaylistTrack.playlist_id == UserPlaylist.id)  # type: ignore[arg-type]
                 .where(UserPlaylist.user_id == user_id)
+                .limit(500)
             )
         ).all()
     )
     signals = list(
-        (await db.exec(select(UserTrackSignal).where(UserTrackSignal.user_id == user_id))).all()
+        (await db.exec(select(UserTrackSignal).where(UserTrackSignal.user_id == user_id).limit(500))).all()
     )
 
     profile = UserTasteProfile(user_id=user_id)
@@ -213,11 +217,30 @@ async def build_user_taste_profile(
     seeds.sort(key=lambda s: s.weight, reverse=True)
     profile.seed_tracks = seeds[:10]
 
-    # Build fallback pool from user's own non-disliked records (likes, playlists, history)
+    # Build fallback pool from user's own non-disliked records for currently active services
+    active_accounts = list(
+        (
+            await db.exec(
+                select(UserServiceAccount).where(
+                    UserServiceAccount.user_id == user_id,
+                    UserServiceAccount.is_active == True,
+                )
+            )
+        ).all()
+    )
+    connected_external = {
+        acc.service
+        for acc in active_accounts
+        if acc.service != Service.LOCAL and (acc.token or acc.extra_data)
+    }
+    allowed_services = (connected_external or {Service.YOUTUBE}) | {Service.LOCAL}
+
     fallback_records: list[TrackRecord] = []
     seen_fallback: set[tuple[str, str]] = set()
     all_records: list[TrackRecord] = [*likes, *service_favorites, *playlist_tracks, *history]
     for rec in all_records:
+        if rec.service not in allowed_services:
+            continue
         key = (rec.service.value, rec.service_id)
         if key in profile.disliked_keys or key in seen_fallback:
             continue

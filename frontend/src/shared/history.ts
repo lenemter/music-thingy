@@ -102,15 +102,6 @@ export async function removeFromHistory(track: Track): Promise<void> {
     await deleteTrackFromHistory(track.service, track.serviceId);
 }
 
-export async function clearAllHistory(): Promise<void> {
-    pendingTracks = [];
-    tracksStore.clear();
-    if (!loadUser()) {
-        return;
-    }
-    await clearListeningHistory();
-}
-
 export const getPlaylistPlays = playsStore.get;
 
 export function usePlaylistPlays() {

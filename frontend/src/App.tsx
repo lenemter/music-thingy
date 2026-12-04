@@ -6,7 +6,7 @@ import AuthPage from "./pages/AuthPage.tsx";
 import Player from "./widgets/Player.tsx";
 import SourcesModal from "./widgets/SourcesModal.tsx";
 import { tracks as demoTracks } from "./shared/data.ts";
-import { addToHistory, clearAllHistory, getHistory, removeFromHistory } from "./shared/history.ts";
+import { addToHistory, getHistory, removeFromHistory } from "./shared/history.ts";
 import { loadSession, saveSession } from "./shared/player/session.ts";
 import { createWaveStream } from "./shared/waveStream.ts";
 import type { Service, Track, User, UserFile } from "./shared/types.ts";
@@ -417,11 +417,6 @@ function App() {
                       removeFromHistory(track)
                           .then(() => refreshWave(true))
                           .catch(() => showToast("Не удалось удалить трек из недавних"));
-                  }}
-                  onClearRecent={() => {
-                      clearAllHistory()
-                          .then(() => refreshWave(true))
-                          .catch(() => showToast("Не удалось очистить историю"));
                   }}
                   onOpenLibrary={() => navigate({ page: "library", playlistId: null, query: "" })}
               />

@@ -70,33 +70,36 @@ async def get_daily_wave(
     if not refresh and cached_row and cached_row.wave_date == today_iso:
         try:
             raw_list = json.loads(cached_row.tracks_json)
-            tracks = [TrackRead(**item) for item in raw_list][:limit]
-            if tracks:
-                total_duration = sum(max(0, t.duration) for t in tracks)
-                return WaveResponse(
-                    seed=cached_row.seed,
-                    date=display_date,
-                    title=_wave_title_for_hour(current_time.hour),
-                    description=_build_wave_description(tracks),
-                    tracks=tracks,
-                    duration=total_duration,
-                    cached=True,
-                )
+            if len(raw_list) >= limit or len(raw_list) < 30:
+                tracks = [TrackRead(**item) for item in raw_list][:limit]
+                if tracks:
+                    total_duration = sum(max(0, t.duration) for t in tracks)
+                    return WaveResponse(
+                        seed=cached_row.seed,
+                        date=display_date,
+                        title=_wave_title_for_hour(current_time.hour),
+                        description=_build_wave_description(tracks),
+                        tracks=tracks,
+                        duration=total_duration,
+                        cached=True,
+                    )
         except Exception as e:  # noqa: BLE001
             logger.warning("Failed to parse cached wave for user %s: %s", user.id, e)
 
     profile = await build_user_taste_profile(db, user.id, now=current_time)
     effective_seed = f"{seed}:{int(current_time.timestamp())}" if refresh else seed
     candidates = await gather_candidates(db, user, profile)
-    tracks = rank_and_mix(
+    cache_limit = max(limit, 30)
+    all_tracks = rank_and_mix(
         candidates,
         profile,
         seed=effective_seed,
-        limit=limit,
+        limit=cache_limit,
         include_anchors=True,
     )
+    tracks = all_tracks[:limit]
 
-    serialized = json.dumps([t.model_dump() for t in tracks], ensure_ascii=False)
+    serialized = json.dumps([t.model_dump() for t in all_tracks], ensure_ascii=False)
     if cached_row:
         cached_row.wave_date = today_iso
         cached_row.seed = effective_seed
@@ -144,11 +147,24 @@ async def get_next_wave_tracks(
 
     explicit_seed: SeedTrack | None = None
     if seed_service and seed_service_id:
+        seed_title = ""
+        seed_artist = ""
+        for item in profile.fallback_pool:
+            if item.service == seed_service.value and item.service_id == seed_service_id:
+                seed_title = item.title
+                seed_artist = item.artist
+                break
+        if not seed_title and not seed_artist:
+            for s in profile.seed_tracks:
+                if s.service == seed_service and s.service_id == seed_service_id:
+                    seed_title = s.title
+                    seed_artist = s.artist
+                    break
         explicit_seed = SeedTrack(
             service=seed_service,
             service_id=seed_service_id,
-            title="",
-            artist="",
+            title=seed_title,
+            artist=seed_artist,
             weight=4.0,
         )
 
@@ -157,6 +173,7 @@ async def get_next_wave_tracks(
         user,
         profile,
         explicit_seed=explicit_seed,
+        compact_next=(explicit_seed is not None),
     )
     dynamic_seed = f"next:{int(current_time.timestamp())}"
     return rank_and_mix(

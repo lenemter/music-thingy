@@ -27,7 +27,6 @@ from app.core.tracks import (
 )
 from app.database import get_db
 from app.models.like import UserLike, UserServiceFavorite, UserServiceFavoriteSync
-from services.recommendations.service import invalidate_wave_cache
 from app.models.playlist import HiddenServicePlaylist
 from app.models.service_account import UserServiceAccount
 from app.models.user import User
@@ -52,8 +51,9 @@ from app.schemas.music import (
 )
 from app.schemas.service import ServiceStatusRead
 from services.music.aggregator import aggregator
-from services.music.base import BaseMusicAdapter
+from services.music.base import AdapterError, BaseMusicAdapter
 from services.music.dto import (
+    ErrorKind,
     PlaylistDTO,
     SearchType,
     Service,
@@ -61,6 +61,7 @@ from services.music.dto import (
     stable_numeric_id,
 )
 from services.music.local import LocalFilesAdapter
+from services.recommendations.service import invalidate_wave_cache
 
 logger = logging.getLogger(__name__)
 
@@ -723,7 +724,27 @@ async def get_track(
 ) -> TrackRead:
     """Retrieve full track metadata and playback parameters by service and service ID."""
     user_adapter = await get_user_adapter(db, current_user, service)
-    track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+    try:
+        try:
+            track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+        except AdapterError as exc:
+            status_map = {
+                ErrorKind.RATE_LIMIT: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.QUOTA_EXCEEDED: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.AUTH_FAILED: status.HTTP_401_UNAUTHORIZED,
+                ErrorKind.TIMEOUT: status.HTTP_504_GATEWAY_TIMEOUT,
+            }
+            raise HTTPException(
+                status_code=status_map.get(exc.kind, status.HTTP_503_SERVICE_UNAVAILABLE),
+                detail=str(exc),
+            ) from exc
+    finally:
+        close_fn = getattr(user_adapter, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed to close user adapter: %s", exc)
     if not track_dto:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -758,7 +779,27 @@ async def get_playback_info(
 ) -> PlaybackInfo:
     """Retrieve playback parameters (iframe ref, SDK ref, direct audio url) for a track."""
     user_adapter = await get_user_adapter(db, current_user, service)
-    track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+    try:
+        try:
+            track_dto = await aggregator.get_track(service, service_id, adapter=user_adapter)
+        except AdapterError as exc:
+            status_map = {
+                ErrorKind.RATE_LIMIT: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.QUOTA_EXCEEDED: status.HTTP_429_TOO_MANY_REQUESTS,
+                ErrorKind.AUTH_FAILED: status.HTTP_401_UNAUTHORIZED,
+                ErrorKind.TIMEOUT: status.HTTP_504_GATEWAY_TIMEOUT,
+            }
+            raise HTTPException(
+                status_code=status_map.get(exc.kind, status.HTTP_503_SERVICE_UNAVAILABLE),
+                detail=str(exc),
+            ) from exc
+    finally:
+        close_fn = getattr(user_adapter, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed to close user adapter: %s", exc)
     if not track_dto:
         # Fallback ref based on known service format if track metadata cannot be resolved
         if service == Service.YOUTUBE:
